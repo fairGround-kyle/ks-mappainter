@@ -1,0 +1,14 @@
+{
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json", ".firebaserc", "**/.*", "**/node_modules/**",
+      ".github/**", "firebase/**", "images/**", "examples/**",
+      "README.md", "LICENSE"
+    ],
+    "headers": [
+      { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
+    ]
+  },
+  "database": { "rules": "firebase/database.rules.json" }
+}

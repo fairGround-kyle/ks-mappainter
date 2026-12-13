@@ -8,7 +8,7 @@ Drop in an image and the app dithers it to the real Minecraft map palette, then 
 zoomable, pannable block grid with per-block material info, a chunk-by-chunk column build
 list, a materials shopping list, and PNG export.
 
-**Live app:** https://fairground-co.github.io/ks-mappainter/
+**Live app:** https://mcmappainter.web.app/ (Firebase Hosting; the GitHub Pages copy at https://fairground-kyle.github.io/ks-mappainter/ is still deployed during the move)
 
 ## Features
 
@@ -145,3 +145,11 @@ the `/*COLORS_PLACEHOLDER*/` marker in `index.html` (a compact JSON dump of `pal
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Hosting (Firebase / GCP)
+
+`firebase-hosting.yml` deploys the app to Firebase Hosting (`mcmappainter`) on every push to
+`main`. One-time setup: create a service account with the **Firebase Hosting Admin** role in
+the `mcmappainter` GCP project, then save its JSON key as the repository secret
+`FIREBASE_SERVICE_ACCOUNT_MCMAPPAINTER`. Running `firebase init hosting:github` creates the
+account and saves the secret for you. To deploy by hand: `firebase deploy --only hosting`.
