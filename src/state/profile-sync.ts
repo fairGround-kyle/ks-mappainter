@@ -1,7 +1,7 @@
 /*
  * Keeps one signed-in person's profile in step with a ProfileStore. No DOM, so it can be tested alone.
  * Only what changed is sent, so a change made in another browser or tab is not undone. Unsent changes
- * survive a reload; tabs share where they wait, so each touches only its own entries there.
+ * wait in `sessionStorage`: they survive a reload, and no other tab can overwrite or resend them.
  */
 import type { LoadedProfile, ProfilePatch, ProfileStore, UserProfile } from '../storage/types';
 
@@ -50,21 +50,28 @@ export interface ProfileSyncOptions {
   uid: string;
   /** Quiet time before a save, so typing, panning and zooming send one request, not hundreds. */
   delay?: number;
+  /** Where unsent changes wait. This tab's `sessionStorage` unless given; null keeps them in memory. */
+  storage?: Storage | null;
   onError?: (error: unknown) => void;
 }
 
-export function createProfileSync({ store, uid, delay = 2000, onError = console.warn }: ProfileSyncOptions) {
+/** A browser can refuse all access to storage. */
+function tabStorage(): Storage | null {
+  try { return globalThis.sessionStorage ?? null; } catch { return null; }
+}
+
+export function createProfileSync({ store, uid, delay = 2000, storage = tabStorage(), onError = console.warn }: ProfileSyncOptions) {
   const storageKey = 'mcmp_profile_pending_' + uid;
   const waiting = (): Edits => {
-    try { return JSON.parse(localStorage.getItem(storageKey) || '{}') ?? {}; } catch { return {}; }
+    try { return JSON.parse(storage?.getItem(storageKey) || '{}') ?? {}; } catch { return {}; }
   };
-  /** Change the stored edits as they are now: another tab may have added its own. */
+  /** Change the stored edits as they are now: an earlier sync of this tab may still be finishing. */
   function persist(change: (stored: Edits) => void) {
     const stored = waiting();
     change(stored);
     try {
-      if (Object.keys(stored).length) localStorage.setItem(storageKey, JSON.stringify(stored));
-      else localStorage.removeItem(storageKey);
+      if (Object.keys(stored).length) storage?.setItem(storageKey, JSON.stringify(stored));
+      else storage?.removeItem(storageKey);
     } catch { /* storage full or blocked */ }
   }
 
@@ -99,11 +106,11 @@ export function createProfileSync({ store, uid, delay = 2000, onError = console.
   }
 
   return {
-    /** The stored profile with unsent changes over it, and whether nothing was ever stored. */
+    /** The stored profile with unsent changes over it, and whether one was never written. */
     async load(): Promise<{ profile: LoadedProfile; untouched: boolean }> {
       const stored = await store.load(uid);
-      const untouched = stored.displayName === null && stored.cursorColor === null && stored.teleportY === null
-        && !Object.keys(stored.bookmarks).length && !Object.keys(stored.views).length;
+      // An empty profile may have been cleared on purpose; only the store knows if one was ever written.
+      const untouched = stored.exists === false;
       known = applyEdits(stored, edits);
       if (Object.keys(edits).length) schedule();
       return { profile: known, untouched };

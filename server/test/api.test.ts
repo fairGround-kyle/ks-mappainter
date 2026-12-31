@@ -212,6 +212,15 @@ describe('profiles', () => {
     expect((await app.call('PATCH', '/api/profile', { as: ALEX, body: { uid: 'sam' } })).status).toBe(422);
   });
 
+  it('say whether one was ever written, even after everything in it is cleared', async () => {
+    const as = 'google.com:fresh';
+    const read = async () => (await app.call('GET', '/api/profile', { as })).body;
+    expect((await read()).exists).toBe(false);
+    await app.call('PATCH', '/api/profile', { as, body: { tpY: 80 } });
+    await app.call('PATCH', '/api/profile', { as, body: { tpY: null } });
+    expect(await read()).toMatchObject({ exists: true, profile: { displayName: null, cursorColor: null, tpY: null, bookmarks: {}, views: {} } });
+  });
+
   it('tell only an admin that they are one', async () => {
     expect((await app.call('GET', '/api/profile', { as: 'google.com:boss' })).body.isAdmin).toBe(true);
     expect((await app.call('GET', '/api/profile', { as: ALEX })).body.isAdmin).toBe(false);

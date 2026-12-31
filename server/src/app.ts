@@ -156,7 +156,9 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = '
     // `isAdmin` only tells the app which controls to enable; deletion checks the list itself.
     ['GET', /^\/api\/profile$/, async ({ user }) => {
       const { uid } = requireWriter(user);
-      return { status: 200, body: { profile: await store.getProfile(uid) ?? EMPTY_PROFILE, isAdmin: adminUids.has(uid) } };
+      const profile = await store.getProfile(uid);
+      // `exists` tells a cleared profile from one that was never written.
+      return { status: 200, body: { profile: profile ?? EMPTY_PROFILE, exists: profile !== null, isAdmin: adminUids.has(uid) } };
     }],
 
     ['PUT', /^\/api\/profile$/, async ({ req, user }) => {

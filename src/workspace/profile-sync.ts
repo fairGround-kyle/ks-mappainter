@@ -18,8 +18,13 @@ import { fitToScreen, setZoom } from '../viewport/navigation';
 import { scheduleRender } from '../viewport/render';
 
 let sync: ProfileSync | null = null;
-/** Another account's view is still on screen; it must not be saved as this one's. */
+/**
+ * The view on screen is not yet this account's: it is the last one's, or the defaults put in its
+ * place. It must not be saved until this account's profile has been read.
+ */
 let holdViews = false;
+/** Who this tab last showed. Kept after sign-out, as another tab may already have changed OWNER_KEY. */
+let tabUid: string | null = null;
 
 const COLOR = /^#[0-9a-f]{6}$/i;
 /** Whose settings this browser's `localStorage` holds. */
@@ -73,12 +78,14 @@ export async function startProfileSync(uid: string): Promise<void> {
   stopProfileSync();
   const store = session.cloud?.profile;
   if (!store) return;
-  const last = localStorage.getItem(OWNER_KEY), switched = last !== null && last !== uid;
-  if (last === null) localStorage.setItem(MIGRATE_KEY, uid); // kept in case this load fails
+  const last = localStorage.getItem(OWNER_KEY);
+  const switched = (tabUid !== null && tabUid !== uid) || (last !== null && last !== uid);
+  tabUid = uid;
+  if (last === null && !switched) localStorage.setItem(MIGRATE_KEY, uid); // kept in case this load fails
   else if (switched) localStorage.removeItem(MIGRATE_KEY);
   localStorage.setItem(OWNER_KEY, uid);
   if (switched) clearLocal();
-  holdViews = switched;
+  holdViews ||= switched; // still held if this account's profile has not been read yet
   const s = sync = createProfileSync({
     store, uid,
     onError: e => { console.warn('profile sync', e); setWsStatus('Your settings are saved in this browser only for now.'); },
@@ -89,12 +96,12 @@ export async function startProfileSync(uid: string): Promise<void> {
     session.isAdmin = !!profile.isAdmin;
     const first = localStorage.getItem(MIGRATE_KEY) === uid;
     localStorage.removeItem(MIGRATE_KEY);
-    if (first && untouched) migrate(s); else apply(profile, switched);
+    if (first && untouched) migrate(s); else apply(profile, holdViews);
+    holdViews = false;
   } catch (e) {
     console.warn('load profile', e);
     if (sync === s) setWsStatus('Could not load your saved settings.');
   }
-  if (sync === s) holdViews = false;
 }
 
 /** Drop the sync without sending: its owner is no longer signed in. */

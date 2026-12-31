@@ -58,8 +58,11 @@ export interface UserProfile {
   bookmarks: Record<string, Column>;
   views: Record<string, SavedView>;
 }
-/** `isAdmin`: the caller may delete any workspace. It is read-only, and never saved. */
-export type LoadedProfile = UserProfile & { isAdmin?: boolean };
+/**
+ * What `load` answers. `isAdmin`: the caller may delete any workspace. `exists`: a profile has been
+ * written, even if everything in it has since been cleared. Both are read-only, and never saved.
+ */
+export type LoadedProfile = UserProfile & { isAdmin?: boolean; exists?: boolean };
 /** Only what changed. In `bookmarks` and `views`, null removes that workspace's entry. */
 export type ProfilePatch = Partial<Pick<UserProfile, 'displayName' | 'cursorColor' | 'teleportY'>>
   & { bookmarks?: Record<string, Column | null>; views?: Record<string, SavedView | null> };

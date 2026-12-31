@@ -167,7 +167,7 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
     profile: {
       async load(uid) { return fromApi(await call('GET', '/api/profile', { uid })); },
       async save(profile: UserProfile, uid?: string) {
-        const { displayName, teleportY, isAdmin: _isAdmin, ...rest } = profile as LoadedProfile;
+        const { displayName, teleportY, isAdmin: _isAdmin, exists: _exists, ...rest } = profile as LoadedProfile;
         await call('PUT', '/api/profile', { uid, json: { ...rest, displayName: toName(displayName), tpY: toHeight(teleportY) } });
       },
       async patch({ displayName, teleportY, ...rest }: ProfilePatch, uid?: string) {
@@ -183,8 +183,11 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
 }
 
 const toName = (name: string | null) => name?.trim() || null;
-function fromApi({ profile: { tpY, ...rest }, isAdmin }: any): LoadedProfile {
-  return { ...rest, teleportY: tpY === null ? null : String(tpY), ...(isAdmin === true && { isAdmin }) };
+function fromApi({ profile: { tpY, ...rest }, isAdmin, exists }: any): LoadedProfile {
+  return {
+    ...rest, teleportY: tpY === null ? null : String(tpY),
+    ...(isAdmin === true && { isAdmin }), ...(typeof exists === 'boolean' && { exists }),
+  };
 }
 
 /** Connect to `mappainter-api`. Firebase is used for sign-in only, and asks GitHub for no scope. */

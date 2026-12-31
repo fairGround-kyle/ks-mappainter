@@ -28,7 +28,7 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
 - `server/` is its own package because it needs the private registry. Keep `@fairground-co/*`
   out of the root `package.json` until #57: the Pages deploy has no token for it.
 - **#59 adds Google sign-in and profile sync** for the API mode. `src/state/profile-sync.ts` holds the
-  save rules (debounced; `PATCH /api/profile` with only what changed); `src/workspace/profile-sync.ts` connects them to
+  save rules (debounced; `PATCH /api/profile` with only what changed; unsent changes per tab); `src/workspace/profile-sync.ts` connects them to
   the UI. Not tried against a real Firebase project. The Google, GitHub, LP Microsoft Entra and
   Anonymous providers are already enabled on `fairground-labs`; the Hosting site's authorized domain
   and #53/#57 remain.

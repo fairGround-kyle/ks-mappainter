@@ -24,7 +24,7 @@ skip, when there is no server. Each run makes a scratch database and roles, and 
 | `GET, PUT, DELETE /api/workspaces/:id` | `PUT` replaces every project setting. It must name the revision it was based on, in `If-Match: "3"` or as `revision`: 428 without one, 409 with the current workspace if it is stale. `DELETE` is for the owner or an admin, and checks `If-Match` if it is sent. |
 | `GET, POST /api/images` | `POST` takes the raw file, at most 10 MiB, and `?filename=`. |
 | `GET /api/images/:id/blob` | |
-| `GET, PUT, PATCH /api/profile` | Always the caller's own. `PUT` replaces all of it; `PATCH` changes only the fields and `bookmarks`/`views` entries it names (null removes an entry). `GET` also says `isAdmin`: whether the caller is in `ADMIN_UIDS`. |
+| `GET, PUT, PATCH /api/profile` | Always the caller's own. `PUT` replaces all of it; `PATCH` changes only the fields and `bookmarks`/`views` entries it names (null removes an entry). `GET` also says `isAdmin` (whether the caller is in `ADMIN_UIDS`) and `exists` (whether a profile has ever been written). |
 | `POST /api/live/workspace/:id/session` | A token for `@fairground-co/live/presence`. |
 
 Errors are `{ "error": "<code>", "message": "…" }`.

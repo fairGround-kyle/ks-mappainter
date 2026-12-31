@@ -43,6 +43,7 @@ vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js', () => {
 
 const api = vi.hoisted(() => ({
   isAdmin: false,
+  offline: false,
   /** Profiles by uid. */
   profiles: {} as Record<string, any>,
   workspace: null as any,
@@ -54,17 +55,21 @@ const fakeFetch = async (path: string, init: any) => {
   api.requests.push(`${init.method} ${path} ${uid}`);
   if (path === '/api/workspaces') return Response.json({ workspaces: [] });
   if (path.startsWith('/api/workspaces/')) return Response.json({ workspace: api.workspace });
-  const profile = api.profiles[uid] ??= api.blank();
+  if (api.offline) throw new Error('offline');
+  const exists = uid in api.profiles;
+  const profile = exists ? api.profiles[uid] : api.blank();
+  if (init.method !== 'GET') api.profiles[uid] = profile;
   if (init.method === 'PATCH') {
     const { bookmarks, views, ...fields } = JSON.parse(init.body);
     Object.assign(profile, fields);
     for (const [map, changes] of Object.entries({ bookmarks, views })) Object.assign(profile[map], changes);
   }
-  return Response.json({ profile: structuredClone(profile), isAdmin: api.isAdmin });
+  return Response.json({ profile: structuredClone(profile), exists, isAdmin: api.isAdmin });
 };
 
 const storage = new MemoryStorage();
 vi.stubGlobal('localStorage', storage);
+vi.stubGlobal('sessionStorage', new MemoryStorage());
 vi.stubGlobal('window', { __MCMP_API__: { baseUrl: '', firebase: {} } });
 vi.stubGlobal('location', { hostname: 'localhost', pathname: '/' });
 vi.stubGlobal('document', { addEventListener() {}, visibilityState: 'visible', createElement: env.element });
@@ -75,7 +80,7 @@ const { initCloud } = await import('../src/workspace/cloud');
 const { session, ownerKey } = await import('../src/state/session');
 const { ui } = await import('../src/state/ui-settings');
 const { canDeleteCurrent, initAccount, updateAuthOverlay } = await import('../src/ui/account');
-const { flushProfile, noteProfile } = await import('../src/workspace/profile-sync');
+const { flushProfile, noteProfile, noteView } = await import('../src/workspace/profile-sync');
 const { openWorkspace } = await import('../src/workspace/workspaces');
 const { currentPresence } = await import('../src/workspace/presence');
 
@@ -161,7 +166,7 @@ describe('sign-in against mappainter-api', () => {
     await signInAs(null);
     await signInAs(firebaseUser('google.com', 'new', 'Nia'));
     await flushProfile();
-    expect(api.profiles.new).toEqual(api.blank()); // nothing of Sam's was uploaded
+    expect(api.profiles.new).toBeUndefined(); // nothing of Sam's was uploaded
     expect(ui).toMatchObject({ displayName: 'Nia', teleportY: null, bookmark: null });
     expect(ui.cursorColor).not.toBe('#51cf66');
     expect(storage.getItem('mcmp_view_w1')).toBeNull();
@@ -171,6 +176,7 @@ describe('sign-in against mappainter-api', () => {
   it('keeps a cleared setting cleared', async () => {
     noteProfile('teleportY', '7');
     await flushProfile();
+    expect(api.profiles.new.tpY).toBe(7);
     storage.setItem('mcmp_tpY', '7');
     storage.setItem('mcmp_view_gone', '{"zoom":3}');
     api.profiles.new.tpY = null; // cleared in another browser
@@ -180,20 +186,66 @@ describe('sign-in against mappainter-api', () => {
     expect(api.profiles.new.tpY).toBeNull();
   });
 
-  it("carries this browser's settings to the first account ever to sign in", async () => {
+  /** As before anyone ever signed in here, with settings of its own. */
+  async function beforeAnySignIn() {
     await signInAs(null);
     storage.removeItem('mcmp_local_uid');
     ui.teleportY = '33'; ui.displayName = 'Before';
     storage.setItem('mcmp_view_w2', '{"zoom":5,"panX":0,"panY":0,"sel":null}');
-    await signInAs(firebaseUser('google.com', 'first'));
+  }
+
+  it('does not bring old settings back onto a profile that was cleared', async () => {
+    await beforeAnySignIn();
+    api.profiles.new = api.blank(); // written once, then emptied
+    await signInAs(firebaseUser('google.com', 'new', 'Nia'));
     await flushProfile();
-    expect(api.profiles.first).toMatchObject({ displayName: 'Before', tpY: 33, views: { w2: { zoom: 5 } } });
+    expect(api.profiles.new).toEqual(api.blank());
+    expect([ui.teleportY, storage.getItem('mcmp_view_w2')]).toEqual([null, null]);
+  });
+
+  it("carries this browser's settings to the first account ever to sign in", async () => {
+    await beforeAnySignIn();
+    delete api.profiles.new;
+    await signInAs(firebaseUser('google.com', 'new', 'Nia'));
+    await flushProfile();
+    expect(api.profiles.new).toMatchObject({ displayName: 'Before', tpY: 33, views: { w2: { zoom: 5 } } });
+  });
+
+  it('clears the last account even when another tab has already recorded the new one', async () => {
+    storage.setItem('mcmp_local_uid', 'sam'); // the other tab switched first
+    ui.bookmark = { x: 1, y: 2 };
+    await signInAs(firebaseUser('google.com', 'blank', 'Blake'));
+    await flushProfile();
+    expect(ui).toMatchObject({ displayName: 'Blake', teleportY: null, bookmark: null });
+    expect(api.profiles.blank).toBeUndefined();
+  });
+
+  it("saves no view after a switch until the new account's profile has been read", async () => {
+    const patches = () => api.requests.filter(r => r.startsWith('PATCH'));
+    const lookAround = async () => {
+      api.requests.length = 0;
+      noteView('w1');
+      await flushProfile();
+      return patches().length;
+    };
+    api.offline = true;
+    await signInAs(firebaseUser('google.com', 'sam'));
+    api.offline = false;
+    expect(await lookAround()).toBe(0);
+    api.offline = true; // the same account again, still unread
+    await signInAs(firebaseUser('google.com', 'sam'));
+    api.offline = false;
+    expect(await lookAround()).toBe(0);
+    expect(api.profiles.sam.views.w1).toMatchObject({ zoom: 12 });
+    await signInAs(firebaseUser('google.com', 'sam'));
+    ui.zoom = 3;
+    expect(await lookAround()).toBe(1);
   });
 
   it('drops a waiting save as soon as the user changes', async () => {
     noteProfile('displayName', 'Unsent');
     api.requests.length = 0;
-    const next = firebaseUser('google.com', 'sam');
+    const next = firebaseUser('google.com', 'new');
     firebase.user = next;
     const arriving = firebase.listener!(next); // the provider is still being looked up
     await flushProfile();
@@ -201,7 +253,7 @@ describe('sign-in against mappainter-api', () => {
     await arriving;
     await new Promise(r => setTimeout(r, 0));
     expect(api.profiles.sam.displayName).toBe('Stored Sam');
-    expect(api.profiles.first.displayName).toBe('Before');
+    expect(api.profiles.new.displayName).toBe('Before');
   });
 
   it('learns that an open workspace is its own on signing in', async () => {

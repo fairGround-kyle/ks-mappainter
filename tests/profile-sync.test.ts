@@ -30,7 +30,7 @@ function fakeStore(initial: Partial<LoadedProfile> = {}) {
 const make = (store: ProfileStore, uid = 'alex') => createProfileSync({ store, uid, onError: () => {} });
 
 let storage: MemoryStorage;
-beforeEach(() => { storage = new MemoryStorage(); vi.stubGlobal('localStorage', storage); vi.useFakeTimers(); });
+beforeEach(() => { storage = new MemoryStorage(); vi.stubGlobal('sessionStorage', storage); vi.useFakeTimers(); });
 afterEach(() => vi.useRealTimers());
 
 it('does not send a profile call once someone else is signed in', async () => {
@@ -102,20 +102,28 @@ describe('profile sync', () => {
     expect(storage.keys()).toEqual([]);
   });
 
-  it("does not let one tab wipe another's unsent changes", async () => {
-    const store = fakeStore();
-    const offline = fakeStore();
-    offline.patch.mockRejectedValue(new Error('offline'));
-    const one = make(offline), two = make(store);
-    one.edit('displayName', 'From tab one');
-    two.edit('teleportY', '12');
-    one.edit('bookmark:w', { x: 1, y: 2 });
+  it('keeps each tab to its own unsent changes', async () => {
+    const store = fakeStore(), [first, second] = [new MemoryStorage(), new MemoryStorage()];
+    const tab = (own: MemoryStorage) => createProfileSync({ store, uid: 'alex', storage: own, onError: () => {} });
+    const one = tab(first), two = tab(second);
+    store.patch.mockRejectedValueOnce(new Error('offline'));
+    one.edit('displayName', 'Older, unsent');
     await one.flush();
+    two.edit('displayName', 'Newer');
+    two.edit('teleportY', '12');
     await two.flush();
-    expect(JSON.parse(storage.getItem('mcmp_profile_pending_alex')!)).toEqual({ displayName: 'From tab one', 'bookmark:w': { x: 1, y: 2 } });
-    two.edit('displayName', 'From tab two'); // the same key, changed since: theirs to send
-    await two.flush();
-    expect(JSON.parse(storage.getItem('mcmp_profile_pending_alex')!)).toEqual({ 'bookmark:w': { x: 1, y: 2 } });
+    expect(JSON.parse(first.getItem('mcmp_profile_pending_alex')!)).toEqual({ displayName: 'Older, unsent' });
+    expect(second.keys()).toEqual([]);
+    await tab(second).load(); // tab two reloads: nothing of tab one's to send again
+    await vi.runAllTimersAsync();
+    expect(store.profile).toMatchObject({ displayName: 'Newer', teleportY: '12' });
+  });
+
+  it('still sends when the browser offers no storage', async () => {
+    const store = fakeStore(), sync = createProfileSync({ store, uid: 'alex', storage: null });
+    sync.edit('teleportY', '5');
+    await sync.flush();
+    expect(store.profile.teleportY).toBe('5');
   });
 
   it('sends nothing once stopped, even if a save was already queued', async () => {
