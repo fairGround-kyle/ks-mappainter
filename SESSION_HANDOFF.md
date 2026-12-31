@@ -1,86 +1,59 @@
 # Session handoff — current state
 
-*Updated 2026-08-22. This file points at the issue list; it never carries a parallel
+*Updated 2026-12-31. This file points at the issue list; it never carries a parallel
 backlog (ops `AGENTS.md` coordination rule 1). If it disagrees with the board, the board
 is right.*
 
-Board: **[MC Map Painter, Project #7](https://github.com/users/fairGround-co/projects/7)**
-— 46 issues, 7 epics, every item carrying Status / Area / Priority / Effort / Model.
-Three are `Blocked` (#9, #10, #12) and one is in progress (#8).
+Board: **[MC Map Painter, Project #7](https://github.com/users/fairGround-co/projects/7)**.
 
-## Where the repo stands (2026-08-22)
+## Direction: epic #51
 
-The application is **untouched**. Nothing in the migration has changed a line of
-`index.html`. What exists so far is the plan, the tracking substrate, and this doc set.
+Kyle's decisions of 2026-12-31 are recorded in #51. In short:
 
-- `index.html` is still the entire app: 2,055 lines, no build, no `package.json`, no test.
-- Still deployed and working at https://fairground-co.github.io/ks-mappainter/.
-- Governance docs exist as of #8 (this change). `DECISIONS.md` holds `KS-1`–`KS-4`.
-- **No automated review gates.** See the blocker below.
+- **The repo stays at `fairGround-kyle/ks-mappainter`.** The transfer to `fairGround-co` (#52)
+  was closed as not planned.
+- **Phase 1** keeps the canvas engine and vanilla UI and replaces the backend: Postgres
+  behind a `mappainter-api` service, a storage bucket for images, and
+  `@fairground-co/live/presence`, all in the `fairground-labs` sandbox.
+- **Phase 2** is the React + `@fairground-co/core` rewrite (#4–#6).
+- The earlier Firestore + Firebase Storage plan (#37–#45) and PR #50 are closed.
 
-## In flight
+## Where the repo stands
 
-**#8 — the agent doc set.** PR #47, branch `cc/8-agent-docs`, awaiting Kyle's review.
-Adds `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `PROJECT_BRIEF.md`, `DECISIONS.md`,
-`CHANGELOG.md` and this file, plus a second commit pointing `README.md`'s layout table at
-the new doc set. Docs only — `index.html` untouched.
+- **#54 is done in PR #58:** Vite + TypeScript + Vitest, with `index.html` split into modules
+  under `src/`. Behaviour is unchanged. The layout and commands are in `AGENTS.md`.
+- The backend is still the `mcmappainter` Firebase project, and images are still committed to
+  `images/`.
+- Still deployed at https://fairground-kyle.github.io/ks-mappainter/. Pages now publishes the
+  built `dist/`.
+- **No automated review gates.** `deploy.yml` runs the tests on pushes to `main`, but nothing
+  runs on PRs.
 
-Nothing else is in flight. No other branch exists.
+## What comes next
 
-## 🔴 Blocked, and it needs Kyle
+- **#53** — provision the `fairground-labs` sandbox. No longer waits on #52.
+- **#55** — `mappainter-api`. Implement `WorkspaceStore` from `src/storage/types.ts`.
+- **#56** — live presence. Implement `LivePresence` from the same file. The current adapter
+  also leaves the old presence listener running after "Make a copy…"; replacing it fixes that.
+- **#57** — migrate the data and images, cut over, retire the old project.
+- **#48** — the README still describes a token flow the app does not have.
 
-**#46 — this repo is public and cannot consume the private `ops` CI actions.**
-
-A public repo's workflow cannot resolve an action in a private repo. `ops` already has the
-maximal `access_level: user`, and `fairGround-co` is a user account so `internal`
-visibility does not exist. Measured; the analysis is `ops` →
-`docs/decisions-migration-playbook.md` §0, whose table does not list this repo and whose
-closing line claims no such repo exists. Corrected via `ops#45`.
-
-This blocks **#9** (commit-msg hooks + hooks-drift), **#10** (closing-keywords,
-decisions-supersession, docs-only gate) and **#12** (required status checks).
-
-Four options are laid out in #46. The one that is *not* an option is vendoring the actions
-— that is the fork OPS-28 forbids.
-
-⚠️ **The sequencing trap:** if the answer is "flip this repo private" (the `design-system`
-precedent), note that the repo being public is currently **load-bearing for the app** —
-`rawUrl` (~1648) fetches the image library unauthenticated from
-`raw.githubusercontent.com`. Going private breaks the image library **until #40** moves
-blobs to Firebase Storage. Cheap after Epic G; breaking before it.
-
-## What the next agent should pick up
-
-**#13 — `package.json`, Vite and React 18.** The most valuable unblocked work. Epic A's
-remaining issues are either blocked by #46 (#9, #10, #12) or waiting on #34 (#11), so the
-build is the way forward.
-
-Also genuinely available now:
-
-- **#38** — the Firestore provisioning spike. `human`-tier, needs the Firebase and GCP
-  consoles, and it blocks eight issues in Epic G. Starting it early is free.
-- **#32** — `docs/ui-inventory.md`, the element census against core. Best written early
-  because it is the map Epic D navigates by.
-- **#34** — the images-in-git decision. Its *implementation* is #40/#41, but the
-  disposition of the six committed PNGs (and whether to purge them from history — the repo
-  is public) is a decision that can be made now and that #45 depends on.
-- **#48** — the README documents a fine-grained-PAT flow with a *GitHub upload token*
-  field that does not exist in the app; what shipped was account-wide `public_repo` OAuth.
-  Small, and the repo is public, so the text currently understates credential scope to
-  anyone reading it. Becomes a deletion once #43 lands.
+`src/workspace/cloud.ts` is the one place that picks a backend. Shared settings
+(`src/state/project-settings.ts`) are saved with the workspace; per-user settings
+(`src/state/ui-settings.ts`) must never be.
 
 **Do not start #11** (release-please) before #34. The app's own image commits are in the
 history release-please would read.
 
-## Two decisions deliberately left open
+## Still blocked
 
-Neither should be pre-empted by downstream work (Kyle, 2026-08-21):
+**#46 — this repo cannot consume the private `fairGround-co/ops` CI actions.** It blocks **#9**,
+**#10** and **#12**. Transferring the repo was the planned fix; with #52 closed, making the repo
+private would not be enough on its own, because it stays in a different account from `ops`.
+Vendoring the actions is not an option (OPS-28).
 
-- **#38** — Firestore provisioning: a named Native-mode database on the existing project,
-  or a new `ks-mappainter` project.
-- **#39** — does presence leave RTDB? Firestore has no `onDisconnect`, so moving it means
-  heartbeats plus a stale-record sweep, and a ghost-peer window. The issue asks for a
-  number, not an adjective.
+The repo must stay public until images leave git: `rawUrl` (`src/workspace/images.ts`) loads
+the image library unauthenticated from `raw.githubusercontent.com`.
 
 ## Org conventions this repo is current on
 

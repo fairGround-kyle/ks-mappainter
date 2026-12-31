@@ -8,7 +8,7 @@ Drop in an image and the app dithers it to the real Minecraft map palette, then 
 zoomable, pannable block grid with per-block material info, a chunk-by-chunk column build
 list, a materials shopping list, and PNG export.
 
-**Live app:** https://fairground-co.github.io/ks-mappainter/
+**Live app:** https://fairground-kyle.github.io/ks-mappainter/
 
 ## Features
 
@@ -48,12 +48,16 @@ list, a materials shopping list, and PNG export.
 
 ## Usage
 
-It's a single self-contained `index.html` — open it directly, or serve the folder:
+To run it locally you need [Node.js](https://nodejs.org/) 22.12 or newer:
 
 ```bash
-python3 -m http.server 8000
-# then open http://localhost:8000
+npm ci
+npm run dev      # local dev server; open the URL it prints
+npm test         # unit tests
+npm run build    # production build in dist/
 ```
+
+Opening `index.html` directly does not work; it needs the dev server or a build.
 
 ## Optional: shared workspaces + multi-user (Firebase)
 
@@ -83,11 +87,11 @@ others' highlighted columns, but can't save, edit, or publish.
    → Publish. They allow **read** for any signed-in user (incl. guests) and **write** only for
    GitHub users (`sign_in_provider == github.com`), for both `workspaces` and `presence`.
 4. Project settings → *Your apps* → **Web app** → copy the config object, and paste it into
-   `index.html` where it says:
-   ```js
-   const FIREBASE_CONFIG = /*FIREBASE_CONFIG*/ null;
+   `src/config.ts` as the value of `FIREBASE_CONFIG`:
+   ```ts
+   export const FIREBASE_CONFIG: FirebaseConfig | null = { apiKey: '…', authDomain: '…', projectId: '…', databaseURL: '…', appId: '…' };
    ```
-   e.g. `const FIREBASE_CONFIG = { apiKey:"…", authDomain:"…", projectId:"…", databaseURL:"…", appId:"…" };`
+   Set it to `null` for local-only.
    (Make sure `databaseURL` is present — it appears once Realtime Database is enabled.)
 5. *(Recommended)* GCP Console → **Billing → Budgets & alerts** → create a small budget (e.g. $1)
    so you're emailed if usage ever leaves the free tier.
@@ -126,8 +130,7 @@ approach without standing up an OAuth backend.
 `palette.json` lists each Minecraft base map colour as `{id, name, rgb, blocks}`, where `rgb`
 is the brightest (×255) shade and `blocks` is the default preference-ordered list of blocks
 that produce that colour. The app derives the three staircase shades (×180 ▼ / ×220 ■ / ×255
-▲) at load. The palette is embedded directly into `index.html`, so the app needs no network
-and no build step. Images are matched to the nearest enabled colour in CIELAB space with
+▲) at load. The build bundles the palette into the app, so it is never fetched separately. Images are matched to the nearest enabled colour in CIELAB space with
 optional error-diffusion dithering. Colour/block RGB data is sourced from the Minecraft Wiki
 "Map item format" page (Java 1.21.x).
 
@@ -135,15 +138,16 @@ optional error-diffusion dithering. Colour/block RGB data is sourced from the Mi
 
 | Path | Purpose |
 |------|---------|
-| `index.html` | The entire app (palette embedded). |
-| `palette.json` | Source palette (`{id, name, rgb, blocks}` per colour), for editing / regenerating. |
+| `index.html` | Page markup; loads `src/main.ts`. |
+| `src/` | The app: dithering engine, state, storage, canvas viewport and UI. |
+| `tests/` | Unit tests (Vitest). |
+| `palette.json` | Source palette (`{id, name, rgb, blocks}` per colour), bundled at build time. |
 | `examples/` | Sample image, the original prototype, and the legacy 1.18 palette for reference. |
 | `images/` | Shared map-art library, committed by the app itself (being retired — see below). |
 | `firebase/` | Realtime Database security rules. |
 | `.github/` | The GitHub Pages deploy workflow. |
 
-To regenerate the embedded palette after editing `palette.json`, replace the array following
-the `/*COLORS_PLACEHOLDER*/` marker in `index.html` (a compact JSON dump of `palette.json`).
+To change the palette, edit `palette.json` and rebuild.
 
 ### Working on this repo
 
@@ -156,8 +160,8 @@ the `/*COLORS_PLACEHOLDER*/` marker in `index.html` (a compact JSON dump of `pal
 | `SESSION_HANDOFF.md` | Current state and what to pick up next. |
 | `CHANGELOG.md` | Release history. |
 
-This app is **mid-migration** onto the fairGround platform — a build system, the shared
-design system, and a backend move off git and Realtime Database. Work is tracked on
+This app is **mid-migration** onto the fairGround platform — the build system is in place; the shared
+design system and a backend move off git and Realtime Database. Work is tracked on
 [Project #7](https://github.com/users/fairGround-co/projects/7); read `AGENTS.md` and
 `SESSION_HANDOFF.md` before starting anything. Several things documented above (the
 in-repo image library and its token flow especially) are being replaced.

@@ -8,6 +8,21 @@ is a **build number**, not a release: `deploy.yml` computes it from `git rev-lis
 HEAD` at deploy time. It moves on docs commits and cannot express a breaking change.
 Replacing it is #11.
 
+## 2026-12-31 — Vite build and ES modules (#54)
+
+First step of the #51 migration. The app looks and behaves the same.
+
+- **Added Vite, TypeScript and Vitest.** `npm run dev`, `npm test` and `npm run build`. Opening
+  `index.html` directly no longer works.
+- **Split the 2,055-line `index.html` into modules under `src/`.** The dithering engine is
+  unchanged; tests compare it with output captured from the old page.
+- **Separated shared project settings from per-user UI settings**, so a collaborator's save
+  cannot overwrite your zoom, selection, name or colour.
+- **Put Firebase behind storage, presence and auth interfaces** (`src/storage/types.ts`) for
+  #55 and #56 to implement. The live backend has not changed.
+- **GitHub Pages now publishes the built `dist/`**, after running the tests. `palette.json`,
+  `examples/` and `images/` are no longer served from the site.
+
 ## 2026-08-22 — The repo becomes governable (#8)
 
 The first change of the platform migration. No application code was touched.

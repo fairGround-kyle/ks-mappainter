@@ -22,7 +22,7 @@ Design-system rules live in **`fairGround-co/design-system` → `docs/consuming.
 
 A single-page Minecraft map-art build guide: load an image, dither it against the
 Minecraft map palette, and get a per-block build guide plus survival-mode navigation
-tools. Deployed to GitHub Pages at https://fairground-co.github.io/ks-mappainter/.
+tools. Deployed to GitHub Pages at https://fairground-kyle.github.io/ks-mappainter/.
 
 It is **Kyle's personal utility** (the `ks-` prefix), not a fairGround product or client
 work. That matters for one live decision: it consumes the design system's **neutral
@@ -70,7 +70,16 @@ false. Act accordingly: the discipline is manual, so it is on you.
 ## Repo layout
 
 ```
-index.html    the ENTIRE app — 2,055 lines (CSS 10–285, markup 286–462, JS 463–2053)
+index.html    page markup + the /*BUILD*/ stamp; loads src/main.ts
+src/          the app, as TypeScript ES modules
+  engine/     palette, CIELAB matching, dithering — no DOM
+  state/      project-settings (shared), ui-settings (per user), session (this tab)
+  storage/    store/presence/auth interfaces, plus the local and Firebase adapters
+  viewport/   canvas, minimap, pan/zoom
+  ui/         sidebar, panels, menus
+  workspace/  open/save/autosave, image library, cloud connection
+tests/        Vitest unit tests
+dist/         build output — git-ignored; what Pages publishes
 palette.json  the Minecraft map-colour palette — DATA, not code
 firebase/     database.rules.json (RTDB security rules)
 examples/     regression fixtures + a legacy palette
@@ -78,11 +87,22 @@ images/       user-uploaded map art, committed by the app itself — see below
 .github/      one workflow: the Pages deploy
 ```
 
-There is **no build, no `package.json`, no test suite**. Adding them is #13.
+The toolchain is Vite + TypeScript + Vitest (#54); Node 22.12 or newer. There is no React yet.
+
+```
+npm ci
+npm run dev         dev server
+npx tsc --noEmit    type check
+npm test            unit tests
+npm run build       writes dist/
+```
+
+`deploy.yml` runs `npm ci`, the tests and the build on every push to `main`, then publishes
+`dist/`. The source `index.html` does not run unbuilt.
 
 ## Repo-specific hazards
 
-1. **The app writes to its own git repo.** `publishImage` (~1700) PUTs user images to the
+1. **The app writes to its own git repo.** `publishImage` (`src/workspace/images.ts`) PUTs user images to the
    GitHub contents API and commits to `main` as `Add map-art image <name>`. That is data
    files in git — on ops' `Never` list — and it works only because `enforce_admins` is
    false. Tracked as #34, replaced by #40/#41. Do not build on it.
@@ -91,13 +111,13 @@ There is **no build, no `package.json`, no test suite**. Adding them is #13.
    (1). Write scope over every public repo the user owns. Tracked as #43 — it gets
    *deleted*, not mitigated, once #40 lands.
 
-3. **The repo being public is load-bearing for the app.** `rawUrl` (~1648) fetches the
+3. **The repo being public is load-bearing for the app.** `rawUrl` (`src/workspace/images.ts`) fetches the
    image library unauthenticated from `raw.githubusercontent.com`. Going private breaks
    the image library until #40 moves blobs to Firebase Storage. This interacts with #46 —
    read both before touching either.
 
 4. **Firestore on the `mcmappainter` project is in legacy Datastore mode**, which is why
-   the app uses Realtime Database. It is a workaround, documented at `index.html:1823`,
+   the app uses Realtime Database. It is a workaround, documented in `src/storage/firebase-adapter.ts`,
    not a preference. Tracked as #38.
 
 5. **The Firebase project is still named `mcmappainter`** — the repo was renamed
