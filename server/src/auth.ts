@@ -1,8 +1,11 @@
+import { normalizeEmail } from './email.ts';
 import { HttpError } from './http.ts';
 
 /** The part of a verified Firebase ID token this API reads. */
 export interface DecodedToken {
   uid: string;
+  email?: string | undefined;
+  email_verified?: boolean | undefined;
   firebase: { sign_in_provider: string; tenant?: string | undefined };
 }
 
@@ -12,13 +15,26 @@ export interface AuthService {
   createCustomToken(uid: string, claims: object): Promise<string>;
 }
 
-export interface User { uid: string; canWrite: boolean }
+/** Who is calling, from their token alone. What they may do is `Access`. */
+export interface User {
+  uid: string;
+  isGuest: boolean;
+  /** Signed in with a provider in `EDITOR_PROVIDERS`. */
+  mayBeEditor: boolean;
+  /** To look up in the allowlist. Null unless the provider is one of those and has verified it. */
+  email: string | null;
+}
+
+export type Role = 'editor' | 'admin';
+/** What a caller may do here, read from the allowlist on every request that depends on it. */
+export interface Access { role: Role | null; canWrite: boolean; isAdmin: boolean }
+export const accessOf = (role: Role | null): Access => ({ role, canWrite: role !== null, isAdmin: role === 'admin' });
 
 /**
- * Who may write. The user pool is shared by every fairground-labs app, so any other way of
- * signing in, including another app's custom token, is read-only here.
+ * How an editor may sign in. The user pool is shared by every fairground-labs app, so any other way
+ * of signing in, including another app's custom token, is never matched to the allowlist.
  */
-const WRITERS = new Set(['google.com', 'github.com']);
+const EDITOR_PROVIDERS = new Set(['google.com', 'github.com']);
 
 /** Codes that blame the token. Anything else is a fault of ours, not a sign-out. */
 const BAD_TOKEN = new Set(['auth/argument-error', 'auth/id-token-expired', 'auth/id-token-revoked', 'auth/invalid-id-token', 'auth/user-disabled']);
@@ -45,7 +61,14 @@ export async function authenticate(auth: AuthService, authorization: string | un
   }
   // A user of an Identity Platform tenant is not one of the project's own.
   if (decoded.firebase.tenant !== undefined) throw refuse();
-  return { uid: decoded.uid, canWrite: WRITERS.has(decoded.firebase.sign_in_provider) };
+  const provider = decoded.firebase.sign_in_provider;
+  const mayBeEditor = EDITOR_PROVIDERS.has(provider);
+  return {
+    uid: decoded.uid,
+    isGuest: provider === 'anonymous',
+    mayBeEditor,
+    email: mayBeEditor && decoded.email_verified === true ? normalizeEmail(decoded.email) : null,
+  };
 }
 
 export function requireUser(user: User | null): User {
@@ -53,7 +76,10 @@ export function requireUser(user: User | null): User {
   return user;
 }
 
-export function requireWriter(user: User | null): User {
-  if (!requireUser(user).canWrite) throw new HttpError(403, 'read_only', 'Guests are read-only. Sign in with Google or GitHub.');
-  return user!;
+/** The refusal for someone signed in who may not write. */
+export function notAnEditor(user: User): HttpError {
+  if (user.isGuest) return new HttpError(403, 'read_only', 'Guests are read-only. Sign in with Google or GitHub.');
+  return new HttpError(403, 'not_allowed', user.mayBeEditor && !user.email
+    ? 'This account is view-only: its email address is not verified, so it cannot be matched to the editor list.'
+    : 'This account is view-only: it is not on the editor list. Ask an admin to add it.');
 }

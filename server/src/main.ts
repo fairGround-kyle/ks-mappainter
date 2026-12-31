@@ -3,13 +3,17 @@
  *
  * DATABASE_URL    the login must be a member of <db>_api
  * ASSETS_BUCKET   the image bucket
- * ADMIN_UIDS      Firebase uids that may delete any workspace, separated by commas (optional)
+ * ADMIN_UIDS      Firebase uids that are admins whatever the allowlist says, separated by commas
+ *                 (optional): the way in when the list has no admin
+ * LIVE_DATABASE_URL  the app's own Realtime Database instance, where removing an editor ends their
+ *                 live sessions (optional; without it they last until their token expires, up to 1 h)
  * GOOGLE_CLOUD_PROJECT, COMMIT_SHA, PORT
  */
 import { createServer } from 'node:http';
 import { Storage } from '@google-cloud/storage';
 import { initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getDatabaseWithUrl } from 'firebase-admin/database';
 import pg from 'pg';
 import { createApp } from './app.ts';
 import { createGcsBlobStore } from './blobs.ts';
@@ -37,9 +41,13 @@ const pool = new pg.Pool({
 });
 pool.on('error', logError); // an idle connection that breaks is replaced
 
+const firebase = initializeApp({ projectId: required('GOOGLE_CLOUD_PROJECT') });
+const liveDatabaseUrl = process.env.LIVE_DATABASE_URL;
+
 const server = createServer(createApp({
   pool,
-  auth: getAuth(initializeApp({ projectId: required('GOOGLE_CLOUD_PROJECT') })),
+  auth: getAuth(firebase),
+  revocationDb: liveDatabaseUrl ? getDatabaseWithUrl(liveDatabaseUrl, firebase) : undefined,
   blobs: createGcsBlobStore(new Storage().bucket(required('ASSETS_BUCKET'))),
   adminUids: new Set((process.env.ADMIN_UIDS ?? '').split(',').map((s) => s.trim()).filter(Boolean)),
   commit: process.env.COMMIT_SHA ?? 'dev',

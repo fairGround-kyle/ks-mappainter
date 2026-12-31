@@ -1,6 +1,7 @@
 import type { Bucket } from '@google-cloud/storage';
 import { describe, expect, it } from 'vitest';
 import { createGcsBlobStore } from '../src/blobs.ts';
+import { normalizeEmail } from '../src/email.ts';
 import { safeFilename } from '../src/image-file.ts';
 import { revokeLiveAccess, type RevocationDatabase } from '../src/live.ts';
 
@@ -63,4 +64,11 @@ it('safeFilename keeps only characters that are harmless in HTML and headers', (
   expect(safeFilename('C:\\art\\My Map (1).PNG')).toBe('My_Map_1_.PNG');
   expect(safeFilename(null)).toBe('image');
   expect(safeFilename('x'.repeat(300) + '.png')).toMatch(/^x{196}\.png$/);
+});
+
+it('normalizeEmail lowercases an address, and refuses one that could turn into another', () => {
+  expect(normalizeEmail(' Kyle@Example.COM ')).toBe('kyle@example.com');
+  for (const bad of ['\u212Ayle@example.com', 'k\u0131m@example.com', 'kyle', '@example.com', 'a@b@c', 'a b@c.d', '', `${'a'.repeat(250)}@b.cd`, undefined, 7]) {
+    expect(normalizeEmail(bad), String(bad)).toBeNull();
+  }
 });

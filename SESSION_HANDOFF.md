@@ -32,6 +32,11 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
   the UI. Not tried against a real Firebase project. The Google, GitHub, LP Microsoft Entra and
   Anonymous providers are already enabled on `fairground-labs`; the Hosting site's authorized domain
   and #53/#57 remain.
+- **#62 adds the editor allowlist** (`allowed_editors`): who may write in the API mode, checked on every
+  request. A signed-in person who is not on it has the session role `viewer`. #53 has to name the first
+  admin; how, and how to back up before an upgrade, is in `server/README.md`. The backup through the
+  org's Cloud Run job and the revocation against a real Realtime Database are untried. An editor who
+  signs in only with GitHub is not matched until Firebase has verified their address (#63).
 - The live backend is still the `mcmappainter` Firebase project, and images are still committed to
   `images/`.
 - Still deployed at https://fairground-kyle.github.io/ks-mappainter/. Pages now publishes the
@@ -47,8 +52,9 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
   `workspaceRev/{id}`; in the app, call the adapter's `store.refresh(id)` when it moves. Until then
   an open tab sees a collaborator's change only after its own save is refused. The Firebase adapter
   also leaves the old presence listener running after "Make a copy…"; replacing it fixes that.
+  Set `LIVE_DATABASE_URL` on the API too, or removing an editor leaves their open session alone.
 - **#57** — migrate the data and images, cut over, retire the old project. Old `ws_…` ids need new
-  UUIDs, and a migrated workspace with no `owner_uid` can be deleted only by an `ADMIN_UIDS` user.
+  UUIDs, and a migrated workspace with no `owner_uid` can be deleted only by an admin.
 - **#48** — the README still describes a token flow the app does not have.
 
 `src/workspace/cloud.ts` is the one place that picks a backend. Shared settings

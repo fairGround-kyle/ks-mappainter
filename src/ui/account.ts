@@ -14,7 +14,7 @@ export function canDeleteCurrent(): boolean {
 
 /** Enable/disable workspace controls per role. */
 export function applyRoleUI(): void {
-  $button('wsSaveAs').disabled = !!(session.cloud && session.role === 'guest') || !session.wsId;
+  $button('wsSaveAs').disabled = !!(session.cloud && (session.role === 'guest' || session.role === 'viewer')) || !session.wsId;
   $button('wsDelete').disabled = !canDeleteCurrent();
 }
 
@@ -25,13 +25,19 @@ export function updateAuthOverlay(): void {
   const t = $('authTitle'), m = $('authMsg'), gh = $('authGithub'), guest = $('authGuest'), so = $('authSignout'), cl = $('authClose');
   $('authErr').textContent = ''; $('authProfile').style.display = role ? 'block' : 'none';
   $('acctMc').style.display = role === 'writer' ? 'flex' : 'none'; // "I'm in Minecraft" only for writers
-  $('authGoogle').style.display = google && role !== 'writer' ? '' : 'none';
+  $('authGoogle').style.display = google && role !== 'writer' && role !== 'viewer' ? '' : 'none';
   $input('ingame').checked = ui.inGame; renderColorGrid();
   if (role === 'writer') {
     t.textContent = 'Account';
     m.innerHTML = 'Signed in with ' + (session.provider === 'google' ? 'Google' : 'GitHub') + ' as <b></b> — full read/write.';
     m.querySelector('b')!.textContent = accountLabel(); // a name is text, never markup
     gh.style.display = 'none'; guest.style.display = 'none'; so.style.display = ''; cl.style.display = '';
+  } else if (role === 'viewer') {
+    t.textContent = 'View-only account';
+    m.innerHTML = 'Signed in with ' + (session.provider === 'google' ? 'Google' : 'GitHub') + ' as <b></b>. This account is view-only, because it is not on the editor list.'
+      + ' To create, edit and publish, ask an admin to add your email address. It must be a verified one.';
+    m.querySelector('b')!.textContent = accountLabel();
+    gh.style.display = 'none'; guest.style.display = 'none'; so.style.display = ''; cl.style.display = ''; cl.textContent = 'Close';
   } else if (role === 'guest') {
     t.textContent = 'Viewing as guest';
     m.textContent = `Guests are read-only. Sign in with ${ways} to create, edit, and publish.`;

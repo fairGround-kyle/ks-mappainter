@@ -8,6 +8,19 @@ is a **build number**, not a release: `deploy.yml` computes it from `git rev-lis
 HEAD` at deploy time. It moves on docs commits and cannot express a breaking change.
 Replacing it is #11.
 
+## 2026-12-31 — Editor allowlist (#62)
+
+Applies only where the app uses `mappainter-api`; the live site is unchanged.
+
+- **Only people on an allowlist can write.** It is a PostgreSQL table, checked on every write and
+  profile request. Before, anyone with a Google or GitHub account could write.
+- **Admins manage the list** through `/api/editors`. Removing someone also ends their live sessions.
+- **A signed-in person who is not on the list sees a view-only app**, and the account panel says why.
+  The app learns this from the new `GET /api/me`.
+- **A live session answers 403 when access was removed**, and 404 only when the workspace is gone.
+- **Schema release `2026-12-31.2`.** `migrate upgrade` now takes a backup first, set by `BACKUP_DIR`
+  or `BACKUP_COMMAND`.
+
 ## 2026-12-31 — Google sign-in and profile sync (#59)
 
 Applies only where the app uses `mappainter-api`; the live site is unchanged.

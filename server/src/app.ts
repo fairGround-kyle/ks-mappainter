@@ -2,22 +2,25 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, RequestListener } from 'node:http';
 import { mapPgError, ReleaseFenceError, releaseStatus } from '@fairground-co/db-kit';
 import type pg from 'pg';
-import { authenticate, requireUser, requireWriter, type AuthService, type User } from './auth.ts';
+import { accessOf, authenticate, notAnEditor, requireUser, type Access, type AuthService, type User } from './auth.ts';
 import type { BlobStore } from './blobs.ts';
 import { serverRelease } from './db/release.ts';
+import { normalizeEmail } from './email.ts';
 import { etag, HttpError, ifMatchRevision, readBody, readJson, type Reply } from './http.ts';
 import { inspectImage, MAX_IMAGE_BYTES, safeFilename } from './image-file.ts';
-import { createLiveSession, isLiveDocument, LIVE_APP } from './live.ts';
-import { createStore, type Refused, type Workspace } from './store.ts';
-import { createWorkspaceBody, isUuid, parse, profileBody, profilePatchBody, updateWorkspaceBody, type Profile } from './validate.ts';
+import { createLiveSession, isLiveDocument, LIVE_APP, revokeLiveAccess, type RevocationDatabase } from './live.ts';
+import { createStore, type EditorRefused, type Refused, type Workspace } from './store.ts';
+import { createWorkspaceBody, editorBody, isUuid, parse, profileBody, profilePatchBody, updateWorkspaceBody, type Profile } from './validate.ts';
 
 export interface AppOptions {
   /** Its connections must act as `<db>_api`. */
   pool: pg.Pool;
   auth: AuthService;
   blobs: BlobStore;
-  /** Uids that may delete any workspace. */
+  /** Uids that are admins whatever the allowlist says: the way in while it has no admin. */
   adminUids?: ReadonlySet<string>;
+  /** Where removing an editor ends their live sessions. Without it they last until the token expires. */
+  revocationDb?: RevocationDatabase | undefined;
   commit?: string;
   /**
    * Called after an update commits, before the reply. #56 raises `workspaceRev/{id}` here. If it
@@ -32,6 +35,13 @@ type Handler = (context: Context) => Promise<Reply>;
 
 const EMPTY_PROFILE: Profile = { displayName: null, cursorColor: null, tpY: null, bookmarks: {}, views: {} };
 const notFound = (what: string) => new HttpError(404, 'not_found', `There is no such ${what}.`);
+function emailParam(raw: string): string {
+  let decoded: string | null = null;
+  try { decoded = decodeURIComponent(raw); } catch { /* not valid percent-encoding */ }
+  const email = normalizeEmail(decoded);
+  if (!email) throw new HttpError(422, 'invalid_email', 'The path does not end in an email address.');
+  return email;
+}
 const workspaceReply = (status: number, workspace: Workspace): Reply =>
   ({ status, headers: { ETag: etag(workspace.revision) }, body: { workspace } });
 
@@ -40,6 +50,14 @@ function refuse(result: Refused): never {
     case 'not_found': throw notFound('workspace');
     case 'forbidden': throw new HttpError(403, 'not_owner', 'Only the owner or an admin can delete this workspace.');
     case 'stale': throw new HttpError(409, 'stale_revision', 'Someone else changed this workspace first.', { workspace: result.current });
+  }
+}
+
+function refuseEditor({ refused }: EditorRefused): never {
+  switch (refused) {
+    case 'not_found': throw notFound('editor');
+    case 'self': throw new HttpError(409, 'own_access', 'You cannot remove your own admin access. Ask another admin.');
+    case 'last_admin': throw new HttpError(409, 'last_admin', 'This is the only admin on the list. Add another one first.');
   }
 }
 
@@ -60,8 +78,38 @@ function toHttpError(error: unknown): HttpError | null {
   }
 }
 
-export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = 'dev', onWorkspaceUpdated, onError = console.error }: AppOptions): RequestListener {
+export function createApp({ pool, auth, blobs, adminUids = new Set(), revocationDb, commit = 'dev', onWorkspaceUpdated, onError = console.error }: AppOptions): RequestListener {
   const store = createStore(pool);
+
+  /** Read again for every request, never cached, so a removal takes effect at once. */
+  async function resolveAccess(user: User): Promise<Access> {
+    const listed = user.email && await store.findRole(user.uid, user.email);
+    return accessOf(user.mayBeEditor && adminUids.has(user.uid) ? 'admin' : listed || null);
+  }
+  async function requireEditor(caller: User | null): Promise<User & Access> {
+    const user = requireUser(caller);
+    const access = await resolveAccess(user);
+    if (!access.canWrite) throw notAnEditor(user);
+    return { ...user, ...access };
+  }
+  async function requireAdmin(caller: User | null): Promise<User & Access> {
+    const user = await requireEditor(caller);
+    if (!user.isAdmin) throw new HttpError(403, 'not_admin', 'Only an admin can see or change the editor list.');
+    return user;
+  }
+
+  /** Call only once the removal has committed. The removal stands even if this fails. */
+  async function endLiveSessions(uid: string | null): Promise<'ended' | 'none' | 'until_expiry'> {
+    if (!uid) return 'none'; // they never used the API
+    if (!revocationDb) return 'until_expiry';
+    try {
+      await revokeLiveAccess(revocationDb, uid);
+      return 'ended';
+    } catch (error) {
+      onError(error);
+      return 'until_expiry';
+    }
+  }
 
   const routes: [method: string, path: RegExp, handler: Handler][] = [
     ['GET', /^\/api\/version$/, async () =>
@@ -79,7 +127,7 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = '
     ['GET', /^\/api\/workspaces$/, async () => ({ status: 200, body: { workspaces: await store.listWorkspaces() } })],
 
     ['POST', /^\/api\/workspaces$/, async ({ req, user }) => {
-      const { uid } = requireWriter(user);
+      const { uid } = await requireEditor(user);
       const workspace = await store.createWorkspace(uid, parse(createWorkspaceBody, await readJson(req)));
       const reply = workspaceReply(201, workspace);
       return { ...reply, headers: { ...reply.headers, Location: `/api/workspaces/${workspace.id}` } };
@@ -92,7 +140,7 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = '
     }],
 
     ['PUT', /^\/api\/workspaces\/([^/]+)$/, async ({ req, user, params: [id] }) => {
-      const { uid } = requireWriter(user);
+      const { uid } = await requireEditor(user);
       if (!isUuid(id!)) throw notFound('workspace');
       const { revision: inBody, ...input } = parse(updateWorkspaceBody, await readJson(req));
       const inHeader = ifMatchRevision(req);
@@ -112,9 +160,9 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = '
     }],
 
     ['DELETE', /^\/api\/workspaces\/([^/]+)$/, async ({ req, user, params: [id] }) => {
-      const { uid } = requireWriter(user);
+      const { uid, isAdmin } = await requireEditor(user);
       if (!isUuid(id!)) throw notFound('workspace');
-      const refused = await store.deleteWorkspace({ uid, isAdmin: adminUids.has(uid) }, id!, ifMatchRevision(req));
+      const refused = await store.deleteWorkspace({ uid, isAdmin }, id!, ifMatchRevision(req));
       if (refused) refuse(refused);
       return { status: 204 };
     }],
@@ -122,7 +170,7 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = '
     ['GET', /^\/api\/images$/, async () => ({ status: 200, body: { images: await store.listImages() } })],
 
     ['POST', /^\/api\/images$/, async ({ req, url, user }) => {
-      const { uid } = requireWriter(user);
+      const { uid } = await requireEditor(user);
       const bytes = await readBody(req, MAX_IMAGE_BYTES);
       const found = inspectImage(bytes);
       const objectKey = `images/${randomUUID()}`;
@@ -153,31 +201,63 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = '
     }],
 
     // The uid is always the caller's own, from the token. No route takes someone else's.
-    // `isAdmin` only tells the app which controls to enable; deletion checks the list itself.
+    // `isAdmin` only tells the app which controls to enable; deletion checks it again.
     ['GET', /^\/api\/profile$/, async ({ user }) => {
-      const { uid } = requireWriter(user);
+      const { uid, isAdmin } = await requireEditor(user);
       const profile = await store.getProfile(uid);
       // `exists` tells a cleared profile from one that was never written.
-      return { status: 200, body: { profile: profile ?? EMPTY_PROFILE, exists: profile !== null, isAdmin: adminUids.has(uid) } };
+      return { status: 200, body: { profile: profile ?? EMPTY_PROFILE, exists: profile !== null, isAdmin } };
     }],
 
     ['PUT', /^\/api\/profile$/, async ({ req, user }) => {
-      const { uid } = requireWriter(user);
+      const { uid } = await requireEditor(user);
       return { status: 200, body: { profile: await store.putProfile(uid, parse(profileBody, await readJson(req))) } };
     }],
 
     ['PATCH', /^\/api\/profile$/, async ({ req, user }) => {
-      const { uid } = requireWriter(user);
+      const { uid } = await requireEditor(user);
       return { status: 200, body: { profile: await store.patchProfile(uid, parse(profilePatchBody, await readJson(req))) } };
     }],
 
+    // What the app needs to know about its user. Unlike the profile, anyone may ask.
+    ['GET', /^\/api\/me$/, async ({ user }) => ({
+      status: 200,
+      body: { signedIn: user !== null, isGuest: user?.isGuest ?? false, ...(user ? await resolveAccess(user) : accessOf(null)) },
+    })],
+
+    ['GET', /^\/api\/editors$/, async ({ user }) => {
+      await requireAdmin(user);
+      return { status: 200, body: { editors: await store.listEditors() } };
+    }],
+
+    ['PUT', /^\/api\/editors\/([^/]+)$/, async ({ req, user, params: [email] }) => {
+      const admin = await requireAdmin(user);
+      const result = await store.putEditor(admin, emailParam(email!), parse(editorBody, await readJson(req)));
+      if ('refused' in result) refuseEditor(result);
+      return { status: result.created ? 201 : 200, body: { editor: result.editor } };
+    }],
+
+    ['DELETE', /^\/api\/editors\/([^/]+)$/, async ({ user, params: [email] }) => {
+      const admin = await requireAdmin(user);
+      const removed = await store.removeEditor(admin, emailParam(email!));
+      if ('refused' in removed) refuseEditor(removed);
+      return { status: 200, body: { editor: removed, liveSessions: await endLiveSessions(removed.uid) } };
+    }],
+
     ['POST', /^\/api\/live\/([^/]+)\/([^/]+)\/session$/, async ({ user, params: [kind, id] }) => {
-      const { uid, canWrite } = requireUser(user);
+      const caller = requireUser(user);
       const session = isLiveDocument(kind!, id!) ? await createLiveSession(auth, {
-        kind: kind!, id: id!, uid,
-        authorize: async () => (await store.getWorkspace(id!)) ? (canWrite ? 'w' : 'r') : null,
-      }) : null;
-      if (!session) throw notFound('live document');
+        kind: kind!, id: id!, uid: caller.uid,
+        authorize: async () => {
+          if (!await store.getWorkspace(id!)) return { refused: 'not_found' };
+          if (caller.isGuest) return 'r';
+          return (await resolveAccess(caller)).canWrite ? 'w' : { refused: 'access_removed' };
+        },
+      }) : { refused: 'not_found' as const };
+      if ('refused' in session) {
+        if (session.refused === 'not_found') throw notFound('live document');
+        throw new HttpError(403, 'access_removed', notAnEditor(caller).message);
+      }
       return { status: 200, body: session };
     }],
   ];

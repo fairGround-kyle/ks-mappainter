@@ -1,0 +1,444 @@
+{
+  "id": "a13f47ee-1022-47ed-8dc5-fe5e76082bb7",
+  "prevId": "693f7d7f-2ccd-459b-9d0f-0e95324ab57d",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.allowed_editors": {
+      "name": "allowed_editors",
+      "schema": "",
+      "columns": {
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "uid": {
+          "name": "uid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "note": {
+          "name": "note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "allowed_editors_email_check": {
+          "name": "allowed_editors_email_check",
+          "value": "\"allowed_editors\".\"email\" = lower(\"allowed_editors\".\"email\") AND \"allowed_editors\".\"email\" ~ '^[^[:space:]@]+@[^[:space:]@]+$' AND char_length(\"allowed_editors\".\"email\") <= 254"
+        },
+        "allowed_editors_role_check": {
+          "name": "allowed_editors_role_check",
+          "value": "\"allowed_editors\".\"role\" IN ('editor', 'admin')"
+        },
+        "allowed_editors_uid_check": {
+          "name": "allowed_editors_uid_check",
+          "value": "\"allowed_editors\".\"uid\" <> ''"
+        },
+        "allowed_editors_note_check": {
+          "name": "allowed_editors_note_check",
+          "value": "char_length(\"allowed_editors\".\"note\") <= 500"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.images": {
+      "name": "images",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "uuidv7()"
+        },
+        "object_key": {
+          "name": "object_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "filename": {
+          "name": "filename",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content_type": {
+          "name": "content_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "width": {
+          "name": "width",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "height": {
+          "name": "height",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "uploader_uid": {
+          "name": "uploader_uid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "images_object_key_unique": {
+          "name": "images_object_key_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "object_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "images_filename_check": {
+          "name": "images_filename_check",
+          "value": "\"images\".\"filename\" ~ '^[A-Za-z0-9_.-]{1,200}$'"
+        },
+        "images_content_type_check": {
+          "name": "images_content_type_check",
+          "value": "\"images\".\"content_type\" IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp')"
+        },
+        "images_size_check": {
+          "name": "images_size_check",
+          "value": "\"images\".\"width\" > 0 AND \"images\".\"height\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.user_profiles": {
+      "name": "user_profiles",
+      "schema": "",
+      "columns": {
+        "uid": {
+          "name": "uid",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cursor_color": {
+          "name": "cursor_color",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "tp_y": {
+          "name": "tp_y",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "bookmarks": {
+          "name": "bookmarks",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "views": {
+          "name": "views",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {
+        "user_profiles_own_row": {
+          "name": "user_profiles_own_row",
+          "as": "PERMISSIVE",
+          "for": "ALL",
+          "to": [
+            "public"
+          ],
+          "using": "uid = NULLIF(current_setting('app.uid', true), '')",
+          "withCheck": "uid = NULLIF(current_setting('app.uid', true), '')"
+        }
+      },
+      "checkConstraints": {
+        "user_profiles_cursor_color_check": {
+          "name": "user_profiles_cursor_color_check",
+          "value": "\"user_profiles\".\"cursor_color\" ~ '^#[0-9a-f]{6}$'"
+        },
+        "user_profiles_json_check": {
+          "name": "user_profiles_json_check",
+          "value": "jsonb_typeof(\"user_profiles\".\"bookmarks\") = 'object' AND jsonb_typeof(\"user_profiles\".\"views\") = 'object'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.workspaces": {
+      "name": "workspaces",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "uuidv7()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "image_id": {
+          "name": "image_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "maps_w": {
+          "name": "maps_w",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "maps_h": {
+          "name": "maps_h",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fit": {
+          "name": "fit",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "algo": {
+          "name": "algo",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_x": {
+          "name": "start_x",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_y": {
+          "name": "start_y",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "col_size": {
+          "name": "col_size",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prefs": {
+          "name": "prefs",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "done": {
+          "name": "done",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "skip": {
+          "name": "skip",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "owner_uid": {
+          "name": "owner_uid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "workspaces_image_id_idx": {
+          "name": "workspaces_image_id_idx",
+          "columns": [
+            {
+              "expression": "image_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "workspaces_image_id_images_id_fk": {
+          "name": "workspaces_image_id_images_id_fk",
+          "tableFrom": "workspaces",
+          "tableTo": "images",
+          "columnsFrom": [
+            "image_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "workspaces_name_check": {
+          "name": "workspaces_name_check",
+          "value": "char_length(\"workspaces\".\"name\") BETWEEN 1 AND 200"
+        },
+        "workspaces_maps_check": {
+          "name": "workspaces_maps_check",
+          "value": "\"workspaces\".\"maps_w\" BETWEEN 1 AND 32 AND \"workspaces\".\"maps_h\" BETWEEN 1 AND 32"
+        },
+        "workspaces_fit_check": {
+          "name": "workspaces_fit_check",
+          "value": "\"workspaces\".\"fit\" IN ('contain', 'cover', 'stretch')"
+        },
+        "workspaces_algo_check": {
+          "name": "workspaces_algo_check",
+          "value": "\"workspaces\".\"algo\" IN ('fs', 'ordered', 'none')"
+        },
+        "workspaces_col_size_check": {
+          "name": "workspaces_col_size_check",
+          "value": "\"workspaces\".\"col_size\" > 0 AND \"workspaces\".\"col_size\" <= 10"
+        },
+        "workspaces_json_check": {
+          "name": "workspaces_json_check",
+          "value": "jsonb_typeof(\"workspaces\".\"prefs\") = 'object' AND jsonb_typeof(\"workspaces\".\"done\") = 'array' AND jsonb_typeof(\"workspaces\".\"skip\") = 'array'"
+        },
+        "workspaces_revision_check": {
+          "name": "workspaces_revision_check",
+          "value": "\"workspaces\".\"revision\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

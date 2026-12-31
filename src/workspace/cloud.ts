@@ -14,7 +14,11 @@ const host: CloudHost = {
   identity: () => ({ uid: session.uid, sessionId: session.sessionId, signedIn: !!session.role, login: ownerKey() }),
   presence: currentPresence,
   // A save still waiting belongs to the last person; drop it before anything else happens.
-  onUserChanging(uid) { if (uid !== session.uid) stopProfileSync(); },
+  onUserChanging(uid) {
+    if (uid === session.uid) return;
+    stopProfileSync();
+    session.role = null; session.isAdmin = false; // until it is known what the next person may do
+  },
   onGitHubCredential({ token, login }) {
     if (token) localStorage.setItem('mcmp_gh_token', token);
     if (login) { session.ghLogin = login; localStorage.setItem('mcmp_gh_login', login); }
@@ -51,10 +55,10 @@ export async function initCloud(): Promise<void> {
 
 function setUser(u: AuthUser | null): void {
   if (u?.uid !== session.uid) stopProfileSync();
-  session.isAdmin = false;
+  session.isAdmin = !!u?.access?.isAdmin;
   if (!u) { session.role = null; session.provider = null; session.uid = 'local'; return; }
   session.uid = u.uid;
-  session.role = u.isAnonymous ? 'guest' : 'writer';
+  session.role = u.isAnonymous ? 'guest' : u.access && !u.access.canWrite ? 'viewer' : 'writer';
   session.provider = u.isAnonymous ? null : u.provider === 'google.com' ? 'google' : 'github';
   session.accountName = session.provider === 'google' ? u.displayName || 'Google user' : '';
   // A Google user must not take on a GitHub login left in this browser.
@@ -66,7 +70,7 @@ function setUser(u: AuthUser | null): void {
 async function onAuthChanged() {
   applyRoleUI(); updateAuthOverlay(); updateConn();
   $('authOverlay').classList.toggle('show', !session.role); // need a choice: sign in or guest
-  if (session.role !== 'writer') stopProfileSync(); // the API refuses a guest's profile requests
+  if (session.role !== 'writer') stopProfileSync(); // the API refuses profile requests from a guest or viewer
   if (!session.role) return;
   if (session.role === 'writer') {
     const { uid } = session;

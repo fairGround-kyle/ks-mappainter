@@ -1,5 +1,5 @@
 /* The app's sign-in and profile wiring, with a stand-in for the page, Firebase and the API. */
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MemoryStorage } from './fixtures';
 
 const env = vi.hoisted(() => {
@@ -17,8 +17,9 @@ const env = vi.hoisted(() => {
   return { $, element, elements };
 });
 vi.mock('../src/dom', () => ({
-  $: env.$, $input: env.$, $button: env.$, $img: env.$, view: env.element(), main: env.element(), collist: env.element(), closest: () => null,
+  $: env.$, $input: env.$, $select: env.$, $button: env.$, $img: env.$, view: env.element(), main: env.element(), collist: env.element(), closest: () => null,
 }));
+vi.mock('../src/viewport/process-image', () => ({ processImage() {} })); // needs a real canvas
 
 const firebase = vi.hoisted(() => ({
   listener: null as null | ((u: any) => unknown),
@@ -42,6 +43,10 @@ vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js', () => {
 });
 
 const api = vi.hoisted(() => ({
+  /** Whether the signed-in person is on the editor list. */
+  canWrite: true,
+  /** Holds back the answer about access. */
+  accessGate: null as null | Promise<void>,
   isAdmin: false,
   offline: false,
   /** Profiles by uid. */
@@ -56,6 +61,12 @@ const fakeFetch = async (path: string, init: any) => {
   if (path === '/api/workspaces') return Response.json({ workspaces: [] });
   if (path.startsWith('/api/workspaces/')) return Response.json({ workspace: api.workspace });
   if (api.offline) throw new Error('offline');
+  if (path === '/api/me') {
+    const answer = { signedIn: true, isGuest: false, canWrite: api.canWrite, isAdmin: api.isAdmin, role: null };
+    await api.accessGate;
+    return Response.json(answer);
+  }
+  if (!api.canWrite) return Response.json({ error: 'not_allowed', message: 'no' }, { status: 403 });
   const exists = uid in api.profiles;
   const profile = exists ? api.profiles[uid] : api.blank();
   if (init.method !== 'GET') api.profiles[uid] = profile;
@@ -77,11 +88,11 @@ vi.stubGlobal('requestAnimationFrame', () => 0);
 vi.stubGlobal('fetch', fakeFetch);
 
 const { initCloud } = await import('../src/workspace/cloud');
-const { session, ownerKey } = await import('../src/state/session');
+const { canWrite, session, ownerKey, signInChoices } = await import('../src/state/session');
 const { ui } = await import('../src/state/ui-settings');
-const { canDeleteCurrent, initAccount, updateAuthOverlay } = await import('../src/ui/account');
+const { applyRoleUI, canDeleteCurrent, initAccount, updateAuthOverlay } = await import('../src/ui/account');
 const { flushProfile, noteProfile, noteView } = await import('../src/workspace/profile-sync');
-const { openWorkspace } = await import('../src/workspace/workspaces');
+const { loadFile, openWorkspace } = await import('../src/workspace/workspaces');
 const { currentPresence } = await import('../src/workspace/presence');
 
 const firebaseUser = (provider: string | null, uid = 'sam', name: string | null = 'Sam <Smith>') => ({
@@ -249,7 +260,7 @@ describe('sign-in against mappainter-api', () => {
     firebase.user = next;
     const arriving = firebase.listener!(next); // the provider is still being looked up
     await flushProfile();
-    expect(api.requests).toEqual([]);
+    expect(api.requests.filter(r => !r.includes('/api/me'))).toEqual([]);
     await arriving;
     await new Promise(r => setTimeout(r, 0));
     expect(api.profiles.sam.displayName).toBe('Stored Sam');
@@ -270,6 +281,75 @@ describe('sign-in against mappainter-api', () => {
     expect(session.wsOwner).toBe('uid:sam');
     expect(canDeleteCurrent()).toBe(true);
     session.wsId = '';
+  });
+
+  describe('someone not on the editor list', () => {
+    const errors = vi.spyOn(console, 'warn');
+    beforeAll(async () => {
+      errors.mockClear();
+      api.canWrite = false;
+      await signInAs(null);
+      await signInAs(firebaseUser('google.com', 'stranger', 'Stray <b>'));
+    });
+    afterAll(() => { api.canWrite = true; errors.mockRestore(); session.wsId = ''; session.wsOwner = ''; });
+
+    it('is read-only, and nothing about a profile is asked or reported', async () => {
+      expect(session).toMatchObject({ role: 'viewer', provider: 'google', isAdmin: false });
+      expect(canWrite()).toBe(false);
+      noteProfile('teleportY', '5');
+      await flushProfile();
+      expect(api.requests).toEqual(['GET /api/me stranger', 'GET /api/workspaces stranger']);
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('cannot save as, delete or upload', async () => {
+      session.wsId = 'w9'; session.wsOwner = ''; // an unowned workspace is deletable by any writer
+      applyRoleUI();
+      expect([env.$('wsSaveAs').disabled, env.$('wsDelete').disabled]).toEqual([true, true]);
+      api.requests.length = 0;
+      vi.stubGlobal('Image', class { width = 1; height = 1; onload?: () => void; set src(_: string) { loaded = this.onload!(); } });
+      let loaded: unknown;
+      URL.createObjectURL = () => 'blob:x';
+      loadFile(new File(['x'], 'x.png', { type: 'image/png' }));
+      await loaded;
+      expect(api.requests).toEqual([]);
+      expect(env.$('wsStatus').textContent).toContain('sign in with an account on the editor list');
+      expect(signInChoices()).toBe('an account on the editor list');
+    });
+
+    it('is told why, and can sign out', () => {
+      updateAuthOverlay();
+      expect(env.$('authTitle').textContent).toBe('View-only account');
+      expect(env.$('authMsg').innerHTML).toContain('not on the editor list');
+      expect(env.$('authMsg').innerHTML).not.toContain('Stray');
+      expect(env.$('authMsg').querySelector('b').textContent).toBe('Stray <b>');
+      expect(['authGoogle', 'authGithub', 'authGuest', 'authSignout'].map(id => env.$(id).style.display)).toEqual(['none', 'none', 'none', '']);
+    });
+
+    it('can write after an admin adds them and they sign in again', async () => {
+      api.canWrite = true;
+      await signInAs(firebaseUser('google.com', 'stranger', 'Stray <b>'));
+      expect(session.role).toBe('writer');
+      expect(api.requests).toContain('GET /api/profile stranger');
+      delete api.profiles.stranger;
+    });
+  });
+
+  it('gives nobody the last person’s access while it is still being checked', async () => {
+    api.isAdmin = true;
+    await signInAs(firebaseUser('google.com', 'boss'));
+    expect([canWrite(), session.isAdmin]).toEqual([true, true]);
+    api.isAdmin = false;
+    let open!: () => void;
+    api.accessGate = new Promise(r => { open = r; });
+    const next = firebaseUser('google.com', 'sam');
+    firebase.user = next;
+    const arriving = firebase.listener!(next);
+    expect([canWrite(), session.isAdmin]).toEqual([false, false]);
+    open(); api.accessGate = null;
+    await arriving;
+    await new Promise(r => setTimeout(r, 0));
+    expect([canWrite(), session.isAdmin]).toEqual([true, false]);
   });
 
   it('offers Google with no extra scope, and redirects when the popup is blocked', async () => {

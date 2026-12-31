@@ -1,6 +1,6 @@
 import type { ApiConfig } from '../config';
 import type {
-  AuthUser, CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, LoadedProfile, ProfilePatch, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
+  Access, AuthUser, CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, LoadedProfile, ProfilePatch, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
 } from './types';
 
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.0/';
@@ -33,6 +33,8 @@ export interface ApiClient {
   };
   images: ImageLibrary;
   profile: ProfileStore;
+  /** Whether the signed-in person is on the editor list. The API checks every write itself. */
+  access(uid?: string): Promise<Access>;
 }
 
 /** `<image id>/<file name>`: the id finds the image, the name is for people. */
@@ -164,6 +166,11 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
       url: path => `${baseUrl}/api/images/${encodeURIComponent(path.split('/')[0])}/blob`,
     },
 
+    async access(uid) {
+      const { canWrite, isAdmin } = await call('GET', '/api/me', { uid });
+      return { canWrite: canWrite === true, isAdmin: isAdmin === true };
+    },
+
     profile: {
       async load(uid) { return fromApi(await call('GET', '/api/profile', { uid })); },
       async save(profile: UserProfile, uid?: string) {
@@ -206,13 +213,14 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
   };
   try { reportLogin(await getRedirectResult(auth)); } catch (e) { console.warn('redirect result', e); }
 
+  const { access, ...client } = createApiClient({
+    baseUrl: config.baseUrl,
+    getToken: async () => (await auth.currentUser?.getIdToken()) ?? null,
+    identity: host.identity,
+    currentUid: () => auth.currentUser?.uid,
+  });
   return {
-    ...createApiClient({
-      baseUrl: config.baseUrl,
-      getToken: async () => (await auth.currentUser?.getIdToken()) ?? null,
-      identity: host.identity,
-      currentUid: () => auth.currentUser?.uid,
-    }),
+    ...client,
     // #56 replaces this with @fairground-co/live/presence.
     live: { join() {}, leave() {}, update() {}, peek: async () => [] },
     auth: {
@@ -224,8 +232,13 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
           const user: AuthUser | null = u && { uid: u.uid, isAnonymous: u.isAnonymous, displayName: u.displayName };
           if (user && !user.isAnonymous) {
             // The provider of this session, which is what the API checks.
-            const token = await u.getIdTokenResult().catch(() => null);
+            const [token, may] = await Promise.all([
+              u.getIdTokenResult().catch(() => null),
+              // Unanswered is not "no": the API still refuses what this person may not do.
+              access(u.uid).catch(e => { console.warn('check access', e); return undefined; }),
+            ]);
             user.provider = token?.signInProvider ?? u.providerData[0]?.providerId;
+            user.access = may;
           }
           if (turn === latest) cb(user); // a later change may have overtaken this one
         });
