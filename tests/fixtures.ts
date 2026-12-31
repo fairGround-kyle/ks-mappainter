@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { PNG } from 'pngjs';
 
-export const sampleImage = () => PNG.sync.read(readFileSync(new URL('../images/sunset-dither.png', import.meta.url)));
+export const sampleImage = () => PNG.sync.read(readFileSync(new URL('../examples/sunset-dither.png', import.meta.url)));
 
 /** 128×128 RGBA gradient with a transparent corner: off-palette, so error diffusion matters. */
 export function gradient(): Uint8ClampedArray {
