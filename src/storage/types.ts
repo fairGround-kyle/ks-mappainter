@@ -96,10 +96,15 @@ export interface LivePresence {
   peek(id: string): Promise<string[]>;
 }
 
+/** What `mappainter-api` lets the signed-in person do. */
+export interface Access { canWrite: boolean; isAdmin: boolean }
+
 export interface AuthUser {
   uid: string; isAnonymous: boolean; displayName: string | null;
   /** How they signed in, e.g. `google.com`. Absent = GitHub (the Firebase adapter). */
   provider?: string;
+  /** Absent = the backend has no editor list (the Firebase adapter), or it could not be asked. */
+  access?: Access;
 }
 export interface AuthAdapter {
   onChange(cb: (user: AuthUser | null) => void): void;

@@ -2,9 +2,10 @@ import { withContext } from '@fairground-co/db-kit';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
+import type { Role } from './auth.ts';
 import { serverRelease } from './db/release.ts';
-import { images, userProfiles, workspaces } from './db/schema.ts';
-import type { Profile, ProfilePatch, ProjectInput } from './validate.ts';
+import { allowedEditors, images, userProfiles, workspaces } from './db/schema.ts';
+import type { EditorInput, Profile, ProfilePatch, ProjectInput } from './validate.ts';
 
 export type Image = Omit<typeof images.$inferSelect, 'objectKey' | 'updatedAt'>;
 export type Workspace = typeof workspaces.$inferSelect & { imageName: string | null };
@@ -12,6 +13,10 @@ export type WorkspaceSummary = Pick<Workspace, 'id' | 'name' | 'imageId' | 'imag
 
 /** A write that did not happen, and why. `current` is the workspace as it is now. */
 export type Refused = { refused: 'not_found' } | { refused: 'stale'; current: Workspace } | { refused: 'forbidden' };
+
+export type Editor = typeof allowedEditors.$inferSelect;
+/** Why the allowlist was not changed. It must always keep an admin, and nobody may shut themselves out. */
+export type EditorRefused = { refused: 'not_found' | 'self' | 'last_admin' };
 
 export type Store = ReturnType<typeof createStore>;
 
@@ -55,7 +60,62 @@ export function createStore(pool: pg.Pool) {
     return row ?? null;
   };
 
+  /**
+   * The row for `email`, refused if this change would wrongly stop it being an admin. Every such change locks all the
+   * admins first, in one order, so two admins removing each other at once cannot leave none.
+   */
+  const lockEditor = async (db: NodePgDatabase, caller: { uid: string; email: string | null }, email: string, staysAdmin: boolean): Promise<Editor | EditorRefused> => {
+    const admins = await db.select({ email: allowedEditors.email }).from(allowedEditors)
+      .where(eq(allowedEditors.role, 'admin')).orderBy(asc(allowedEditors.email)).for('update');
+    const [row] = await db.select().from(allowedEditors).where(eq(allowedEditors.email, email)).for('update');
+    if (!row) return { refused: 'not_found' };
+    if (row.role === 'admin' && !staysAdmin) {
+      if (row.email === caller.email || row.uid === caller.uid) return { refused: 'self' };
+      if (admins.length < 2) return { refused: 'last_admin' };
+    }
+    return row;
+  };
+
   return {
+    /**
+     * The caller's role in the allowlist, or null. It also records their uid there, in the same
+     * transaction: whoever was let in can be found again by the removal that shuts them out.
+     */
+    findRole: (uid: string, email: string): Promise<Role | null> => run(uid, async (db) => {
+      const [row] = await db.select({ role: allowedEditors.role, uid: allowedEditors.uid })
+        .from(allowedEditors).where(eq(allowedEditors.email, email));
+      if (!row || row.uid === uid) return row?.role ?? null;
+      const [written] = await db.update(allowedEditors).set({ uid, updatedAt: sql`now()` })
+        .where(and(eq(allowedEditors.email, email), sql`${allowedEditors.uid} IS DISTINCT FROM ${uid}`))
+        .returning({ role: allowedEditors.role });
+      if (written) return written.role;
+      // Either this person's own other request recorded it first, or they have just been removed.
+      const [now] = await db.select({ role: allowedEditors.role }).from(allowedEditors).where(eq(allowedEditors.email, email));
+      return now?.role ?? null;
+    }),
+
+    listEditors: (): Promise<Editor[]> => run(null, (db) => db.select().from(allowedEditors).orderBy(asc(allowedEditors.email))),
+
+    /** Adds someone, or changes their role and note. Leaving out the note keeps the one there. */
+    putEditor: (caller: { uid: string; email: string | null }, email: string, { role, note }: EditorInput): Promise<{ editor: Editor; created: boolean } | EditorRefused> =>
+      run(caller.uid, async (db) => {
+        const current = await lockEditor(db, caller, email, role === 'admin');
+        if ('refused' in current && current.refused !== 'not_found') return current;
+        const change = { role, ...(note !== undefined && { note }) };
+        const [editor] = await db.insert(allowedEditors).values({ email, ...change })
+          .onConflictDoUpdate({ target: allowedEditors.email, set: { ...change, updatedAt: sql`now()` } }).returning();
+        return { editor: editor!, created: 'refused' in current };
+      }),
+
+    /** The row that was removed, with the uid whose live sessions the caller must now end. */
+    removeEditor: (caller: { uid: string; email: string | null }, email: string): Promise<Editor | EditorRefused> =>
+      run(caller.uid, async (db) => {
+        const current = await lockEditor(db, caller, email, false);
+        if ('refused' in current) return current;
+        await db.delete(allowedEditors).where(eq(allowedEditors.email, email));
+        return current;
+      }),
+
     listWorkspaces: (): Promise<WorkspaceSummary[]> => run(null, (db) => db.select({
       id: workspaces.id, name: workspaces.name, imageId: workspaces.imageId, imageName: images.filename,
       ownerUid: workspaces.ownerUid, revision: workspaces.revision, updatedAt: workspaces.updatedAt,

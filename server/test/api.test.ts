@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryBlobStore } from '../src/blobs.ts';
-import { ALEX, createMigratedDatabase, GUEST, PNG, project, SAM, startApp, type ScratchDatabase } from './support.ts';
+import { ADMIN, ALEX, createMigratedDatabase, GUEST, PNG, project, SAM, startApp, STRANGER, type ScratchDatabase } from './support.ts';
 
 let db: ScratchDatabase;
 let app: Awaited<ReturnType<typeof startApp>>;
@@ -105,21 +105,45 @@ describe('workspaces', () => {
 });
 
 describe('sign-in', () => {
-  it('lets guests and signed-out visitors read but not write', async () => {
+  it('lets everyone read, and only people on the allowlist write', async () => {
     const { id } = await create();
     const { body: { image } } = await app.call('POST', '/api/images?filename=a.png', { as: ALEX, body: PNG });
     // A custom token is what a live session, or another app in the shared user pool, signs in with.
-    for (const [as, status] of [[undefined, 401], [GUEST, 403], ['custom:alex', 403], ['microsoft.com:alex', 403]] as const) {
+    for (const [as, status, error] of [
+      [undefined, 401, 'sign_in_required'], [GUEST, 403, 'read_only'], [STRANGER, 403, 'not_allowed'], ['github.com:stranger', 403, 'not_allowed'],
+      ['google.com:alex:::unverified', 403, 'not_allowed'], ['github.com:alex:::unverified', 403, 'not_allowed'],
+      ['custom:alex', 403, 'not_allowed'], ['microsoft.com:alex', 403, 'not_allowed'],
+      ['custom:boss', 403, 'not_allowed'], // ADMIN_UIDS needs one of the two providers as well
+    ] as const) {
       for (const path of ['/api/workspaces', `/api/workspaces/${id}`, '/api/images', `/api/images/${image.id}/blob`]) {
         expect((await app.call('GET', path, { as })).status).toBe(200);
       }
-      expect((await app.call('POST', '/api/workspaces', { as, body: project })).status).toBe(status);
+      expect(await app.call('POST', '/api/workspaces', { as, body: project }), as).toMatchObject({ status, body: { error } });
       expect((await app.call('PUT', `/api/workspaces/${id}`, { as, body: project, headers: { 'If-Match': '"1"' } })).status).toBe(status);
       expect((await app.call('DELETE', `/api/workspaces/${id}`, { as })).status).toBe(status);
       expect((await app.call('POST', '/api/images', { as, body: PNG })).status).toBe(status);
       expect((await app.call('GET', '/api/profile', { as })).status).toBe(status);
       expect((await app.call('PUT', '/api/profile', { as, body: {} })).status).toBe(status);
+      expect((await app.call('PATCH', '/api/profile', { as, body: {} })).status).toBe(status);
     }
+  });
+
+  it('matches the allowlist by address in any case, whatever the uid', async () => {
+    const as = 'github.com:alex-elsewhere::Alex@Example.COM';
+    expect((await app.call('POST', '/api/workspaces', { as, body: project })).body.workspace.ownerUid).toBe('alex-elsewhere');
+  });
+
+  it('tells the app what its user may do', async () => {
+    const me = async (as?: string) => (await app.call('GET', '/api/me', { as })).body;
+    const nothing = { canWrite: false, isAdmin: false, role: null };
+    expect(await me()).toEqual({ signedIn: false, isGuest: false, ...nothing });
+    expect(await me(GUEST)).toEqual({ signedIn: true, isGuest: true, ...nothing });
+    for (const as of [STRANGER, 'google.com:alex:::unverified', 'custom:alex']) expect(await me(as), as).toEqual({ signedIn: true, isGuest: false, ...nothing });
+    expect(await me(ALEX)).toEqual({ signedIn: true, isGuest: false, canWrite: true, isAdmin: false, role: 'editor' });
+    for (const as of [ADMIN, 'google.com:boss', 'github.com:boss:::unverified']) {
+      expect(await me(as), as).toEqual({ signedIn: true, isGuest: false, canWrite: true, isAdmin: true, role: 'admin' });
+    }
+    expect((await app.call('GET', '/api/me', { as: 'forged' })).status).toBe(401);
   });
 
   it('refuses a bad token rather than treating it as a guest, and does not blame it for an outage', async () => {
@@ -157,9 +181,14 @@ describe('images', () => {
 
   it('leaves no object behind when the row cannot be written', async () => {
     const blobs = createMemoryBlobStore();
-    const broken = Object.assign(Object.create(db.apiPool), { connect: () => Promise.reject(new Error('no database')) });
+    let connections = 0;
+    const broken = Object.assign(Object.create(db.apiPool), {
+      // The first is to look up who is asking.
+      connect: () => (connections++ ? Promise.reject(new Error('no database')) : db.apiPool.connect()),
+    });
     const other = await startApp({ pool: broken, blobs });
     expect((await other.call('POST', '/api/images', { as: ALEX, body: PNG })).status).toBe(500);
+    expect(connections).toBe(2);
     expect(blobs.objects.size).toBe(0);
     await other.close();
   });
@@ -222,7 +251,7 @@ describe('profiles', () => {
   });
 
   it('tell only an admin that they are one', async () => {
-    expect((await app.call('GET', '/api/profile', { as: 'google.com:boss' })).body.isAdmin).toBe(true);
+    for (const as of [ADMIN, 'google.com:boss']) expect((await app.call('GET', '/api/profile', { as })).body.isAdmin).toBe(true);
     expect((await app.call('GET', '/api/profile', { as: ALEX })).body.isAdmin).toBe(false);
   });
 
@@ -263,6 +292,132 @@ describe('live sessions', () => {
     expect((await session(randomUUID(), ALEX)).status).toBe(404);
     expect((await session(id, ALEX, 'plan')).status).toBe(404);
     expect((await session('ws_abc', ALEX)).status).toBe(404);
+  });
+
+  it('tell a workspace that is gone (404) from a person who may not open it (403)', async () => {
+    const { id } = await create();
+    for (const as of [STRANGER, 'google.com:alex:::unverified', 'custom:alex', 'microsoft.com:alex']) {
+      expect(await session(id, as), as).toMatchObject({ status: 403, body: { error: 'access_removed' } });
+      expect(await session(randomUUID(), as), as).toMatchObject({ status: 404, body: { error: 'not_found' } });
+    }
+    expect((await session(randomUUID(), GUEST)).status).toBe(404);
+    expect((await session(id, ADMIN)).body.mode).toBe('w');
+  });
+
+  it('read the permission after fixing the claim’s time, so a removal in between outdates it', async () => {
+    const { id } = await create();
+    const seen: number[] = [];
+    const slow = Object.assign(Object.create(db.apiPool), { connect: async () => { seen.push(Date.now()); return db.apiPool.connect(); } });
+    const other = await startApp({ pool: slow });
+    const { body } = await other.call('POST', `/api/live/workspace/${id}/session`, { as: ALEX });
+    await other.close();
+    expect(seen).toHaveLength(2); // the workspace, then the allowlist
+    expect(JSON.parse(body.token).claims.lv.i).toBeLessThanOrEqual(seen[0]!);
+  });
+});
+
+describe('the editor allowlist', () => {
+  const editor = (method: string, email: string, body?: object, as = ADMIN, to = app) => to.call(method, `/api/editors/${encodeURIComponent(email)}`, { as, body });
+  const uidOf = async (email: string) => (await db.admin.query('SELECT uid FROM allowed_editors WHERE email = $1', [email])).rows[0]?.uid;
+
+  it('is seen and changed only by an admin', async () => {
+    for (const [as, status, error] of [[undefined, 401, 'sign_in_required'], [GUEST, 403, 'read_only'], [STRANGER, 403, 'not_allowed'], [ALEX, 403, 'not_admin']] as const) {
+      expect(await app.call('GET', '/api/editors', { as })).toMatchObject({ status, body: { error } });
+      expect((await app.call('PUT', '/api/editors/stranger@example.com', { as, body: { role: 'admin' } })).status).toBe(status);
+      expect((await app.call('DELETE', '/api/editors/sam@example.com', { as })).status).toBe(status);
+    }
+    expect(await uidOf('stranger@example.com')).toBeUndefined();
+    expect((await app.call('GET', '/api/editors', { as: 'google.com:boss' })).body.editors).toContainEqual(expect.objectContaining({ email: 'sam@example.com', role: 'editor' }));
+  });
+
+  it('adds, changes and removes someone, with effect on their next request', async () => {
+    const pat = 'google.com:pat';
+    const canWrite = async () => (await app.call('GET', '/api/me', { as: pat })).body.canWrite;
+    expect(await canWrite()).toBe(false);
+    expect(await editor('PUT', 'Pat@Example.com', { role: 'editor', note: ' Builder ' }))
+      .toMatchObject({ status: 201, body: { editor: { email: 'pat@example.com', role: 'editor', note: 'Builder', uid: null } } });
+    expect(await canWrite()).toBe(true);
+    expect(await uidOf('pat@example.com')).toBe('pat');
+    expect(await editor('PUT', 'pat@example.com', { role: 'admin' })).toMatchObject({ status: 200, body: { editor: { role: 'admin', note: 'Builder', uid: 'pat' } } });
+    expect((await app.call('GET', '/api/editors', { as: pat })).status).toBe(200);
+    expect((await editor('PUT', 'pat@example.com', { role: 'editor', note: null })).body.editor).toMatchObject({ role: 'editor', note: null });
+    expect(await editor('DELETE', 'pat@example.com')).toMatchObject({ status: 200, body: { editor: { email: 'pat@example.com' }, liveSessions: 'until_expiry' } });
+    expect(await canWrite()).toBe(false);
+    expect((await app.call('POST', '/api/workspaces', { as: pat, body: project })).status).toBe(403);
+    expect((await editor('DELETE', 'pat@example.com')).status).toBe(404);
+  });
+
+  it('refuses what is not an address, or not a known role', async () => {
+    for (const bad of ['pat', '@', 'a b@example.com', 'p\u212A@example.com']) expect((await editor('PUT', bad, { role: 'editor' })).status, bad).toBe(422);
+    expect((await app.call('DELETE', '/api/editors/%E0%A4%A', { as: ADMIN })).status).toBe(422);
+    for (const bad of [{}, { role: 'owner' }, { role: 'editor', uid: 'x' }]) expect((await editor('PUT', 'pat@example.com', bad)).status).toBe(422);
+  });
+
+  it('keeps an admin from shutting themselves out, and always keeps one admin', async () => {
+    expect(await editor('DELETE', 'root@example.com')).toMatchObject({ status: 409, body: { error: 'own_access' } });
+    expect(await editor('PUT', 'root@example.com', { role: 'editor' })).toMatchObject({ status: 409, body: { error: 'own_access' } });
+    expect((await editor('PUT', 'root@example.com', { role: 'admin', note: 'me' })).status).toBe(200);
+    // The break-glass admin is not on the list, so could otherwise empty it.
+    expect(await editor('DELETE', 'root@example.com', undefined, 'google.com:boss')).toMatchObject({ status: 409, body: { error: 'last_admin' } });
+    expect(await editor('PUT', 'root@example.com', { role: 'editor' }, 'google.com:boss')).toMatchObject({ status: 409, body: { error: 'last_admin' } });
+  });
+
+  it('lets only one of two admins removing each other succeed', async () => {
+    for (let i = 0; i < 5; i++) {
+      expect((await editor('PUT', 'kim@example.com', { role: 'admin' })).status).toBeLessThan(300);
+      await db.admin.query("INSERT INTO allowed_editors (email, role) VALUES ('root@example.com', 'admin') ON CONFLICT DO NOTHING");
+      await Promise.all([editor('DELETE', 'root@example.com', undefined, 'google.com:kim'), editor('DELETE', 'kim@example.com')]);
+      const { rows } = await db.admin.query("SELECT email FROM allowed_editors WHERE role = 'admin'");
+      expect(rows).toHaveLength(1);
+      await db.admin.query("INSERT INTO allowed_editors (email, role) VALUES ('root@example.com', 'admin') ON CONFLICT DO NOTHING");
+      await db.admin.query("DELETE FROM allowed_editors WHERE email = 'kim@example.com'");
+    }
+  });
+
+  describe('ending live sessions', () => {
+    const revoked: { path: string; stillListed: number }[] = [];
+    let failing = false;
+    let live: Awaited<ReturnType<typeof startApp>>;
+    beforeAll(async () => {
+      live = await startApp({
+        pool: db.apiPool,
+        revocationDb: {
+          ref: (path) => ({
+            async transaction() {
+              if (failing) throw new Error('RTDB is down');
+              // Another connection sees only what has been committed.
+              const { rows } = await db.admin.query("SELECT 1 FROM allowed_editors WHERE email = 'pat@example.com'");
+              revoked.push({ path, stillListed: rows.length });
+            },
+          }),
+        },
+      });
+    });
+    afterAll(() => live?.close());
+    beforeEach(async () => { revoked.length = 0; failing = false; await editor('PUT', 'pat@example.com', { role: 'editor' }, ADMIN, live); });
+
+    it('happens after the removal commits', async () => {
+      const { id } = await create();
+      expect((await live.call('POST', `/api/live/workspace/${id}/session`, { as: 'google.com:pat' })).body.mode).toBe('w');
+      expect((await editor('DELETE', 'pat@example.com', undefined, ADMIN, live)).body.liveSessions).toBe('ended');
+      expect(revoked).toEqual([{ path: 'liveRevoked/mappainter/pat', stillListed: 0 }]);
+      expect(await live.call('POST', `/api/live/workspace/${id}/session`, { as: 'google.com:pat' })).toMatchObject({ status: 403, body: { error: 'access_removed' } });
+    });
+
+    it('is not needed for someone who never came, nor after a refusal', async () => {
+      expect((await editor('DELETE', 'pat@example.com', undefined, ADMIN, live)).body.liveSessions).toBe('none');
+      expect((await editor('DELETE', 'pat@example.com', undefined, ADMIN, live)).status).toBe(404);
+      expect((await editor('DELETE', 'root@example.com', undefined, ADMIN, live)).status).toBe(409);
+      expect(revoked).toEqual([]);
+    });
+
+    it('may fail without undoing the removal, and says so', async () => {
+      await live.call('GET', '/api/me', { as: 'google.com:pat' });
+      failing = true;
+      expect(await editor('DELETE', 'pat@example.com', undefined, ADMIN, live)).toMatchObject({ status: 200, body: { liveSessions: 'until_expiry' } });
+      expect(live.errors).toHaveLength(1);
+      expect((await live.call('GET', '/api/me', { as: 'google.com:pat' })).body.canWrite).toBe(false);
+    });
   });
 });
 

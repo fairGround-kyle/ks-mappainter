@@ -61,6 +61,13 @@ export const profilePatchBody = z.strictObject({
 });
 export type ProfilePatch = z.infer<typeof profilePatchBody>;
 
+/** One person on the allowlist. Their email address is in the path. */
+export const editorBody = z.strictObject({
+  role: z.enum(['editor', 'admin']),
+  note: text.trim().max(500).transform((s) => s || null).nullable().optional(),
+});
+export type EditorInput = z.infer<typeof editorBody>;
+
 export function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
   const result = schema.safeParse(value);
   if (result.success) return result.data;

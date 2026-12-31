@@ -1,6 +1,6 @@
 /* The app's own client (src/storage/api-adapter.ts at the repo root) against the real API. */
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { ALEX, createMigratedDatabase, PNG, SAM, startApp, type ScratchDatabase } from './support.ts';
+import { ADMIN, ALEX, createMigratedDatabase, PNG, SAM, startApp, STRANGER, type ScratchDatabase } from './support.ts';
 
 let db: ScratchDatabase;
 let app: Awaited<ReturnType<typeof startApp>>;
@@ -48,4 +48,10 @@ it('keeps a profile for its own user', async () => {
   expect((await sam.profile.load()).displayName).toBeNull();
   await alex.profile.save({ ...mine, displayName: '', teleportY: '80abc' }); // what a cleared name looks like in the app
   expect(await alex.profile.load()).toEqual({ ...mine, displayName: null, teleportY: null, exists: true });
+});
+
+it('says what its user may do', async () => {
+  expect(await (await client(ALEX)).access()).toEqual({ canWrite: true, isAdmin: false });
+  expect(await (await client(ADMIN)).access()).toEqual({ canWrite: true, isAdmin: true });
+  expect(await (await client(STRANGER)).access()).toEqual({ canWrite: false, isAdmin: false });
 });

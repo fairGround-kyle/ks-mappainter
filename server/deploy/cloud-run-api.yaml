@@ -44,6 +44,10 @@ spec:
             # The IAM database user, with `@` as %40. The proxy adds the sign-in token and TLS.
             - name: DATABASE_URL
               value: postgres://mappainter-api%40fairground-labs.iam@127.0.0.1:5432/mappainter?sslmode=disable
+            # Set with #53 and #57, once they exist:
+            #   LIVE_DATABASE_URL  the fg-labs-mappainter Realtime Database instance, so that removing
+            #                      an editor ends their live sessions at once
+            #   ADMIN_UIDS         only while the allowlist has no admin (server/README.md)
           resources:
             limits:
               cpu: '1'

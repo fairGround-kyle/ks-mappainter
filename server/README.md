@@ -13,7 +13,7 @@ npm run build   # dist/main.js and dist/migrate.js
 ```
 
 The tests use `DATABASE_URL`, or the socket in `/var/run/postgresql` without it. They fail, not
-skip, when there is no server. Each run makes a scratch database and roles, and drops them.
+skip, when there is no server. They also need `pg_dump` 18 on PATH. Each run makes a scratch database and roles, and drops them.
 
 ## Endpoints
 
@@ -22,16 +22,33 @@ skip, when there is no server. Each run makes a scratch database and roles, and 
 | `GET /api/health`, `GET /api/version` | Health is 503 unless the database is open at this build's schema release. |
 | `GET, POST /api/workspaces` | A client may choose the `id`, a lowercase UUID. |
 | `GET, PUT, DELETE /api/workspaces/:id` | `PUT` replaces every project setting. It must name the revision it was based on, in `If-Match: "3"` or as `revision`: 428 without one, 409 with the current workspace if it is stale. `DELETE` is for the owner or an admin, and checks `If-Match` if it is sent. |
+| `GET /api/me` | `{ signedIn, isGuest, canWrite, isAdmin, role }` for the caller, with or without a token. `role` is `editor`, `admin` or null. |
+| `GET /api/editors`, `PUT, DELETE /api/editors/:email` | The allowlist, for admins only. `PUT` takes `{ "role": "editor" \| "admin", "note"?: "…" }`; leaving out `note` keeps it. `DELETE` also ends the person's live sessions, and says in `liveSessions` whether that is `ended`, `none` (they never used the API) or `until_expiry` (up to an hour). An admin cannot remove or demote themselves, nor the last admin on the list: 409. |
 | `GET, POST /api/images` | `POST` takes the raw file, at most 10 MiB, and `?filename=`. |
 | `GET /api/images/:id/blob` | |
-| `GET, PUT, PATCH /api/profile` | Always the caller's own. `PUT` replaces all of it; `PATCH` changes only the fields and `bookmarks`/`views` entries it names (null removes an entry). `GET` also says `isAdmin` (whether the caller is in `ADMIN_UIDS`) and `exists` (whether a profile has ever been written). |
-| `POST /api/live/workspace/:id/session` | A token for `@fairground-co/live/presence`. |
+| `GET, PUT, PATCH /api/profile` | Always the caller's own. `PUT` replaces all of it; `PATCH` changes only the fields and `bookmarks`/`views` entries it names (null removes an entry). `GET` also says `isAdmin` and `exists` (whether a profile has ever been written). |
+| `POST /api/live/workspace/:id/session` | A token for `@fairground-co/live/presence`: read-write for editors, read-only for guests. 404 if there is no such workspace; 403 `access_removed` for anyone else signed in. |
 
 Errors are `{ "error": "<code>", "message": "…" }`.
 
-**Who may do what.** Send a Firebase ID token as `Authorization: Bearer …`. People signed in with
-Google or GitHub can write. Everyone else, with or without a token, can only read workspaces and
-images; a live session needs a token, and a guest's is read-only. A token that is not valid gets 401.
+**Who may do what.** Send a Firebase ID token as `Authorization: Bearer …`. To write, or to
+have a profile, a person must sign in with Google or GitHub **and** be on the allowlist, the
+`allowed_editors` table, which is read again on every such request. Everyone else can only read
+workspaces and images. The refusals are 401 `sign_in_required`, 403 `read_only` for a guest and 403
+`not_allowed` for anyone else signed in. A token that is not valid gets 401.
+
+The allowlist is matched by email address, and only when the token says `email_verified`. **Firebase
+does not treat GitHub's addresses as verified**, so someone who has only ever signed in with GitHub is
+not matched until their address is verified in Firebase. Signing in with Google works at once.
+
+**The first admin.** Name them when the database is created (see below), or put a Firebase uid in
+`ADMIN_UIDS`: such a user is an admin whatever the list says, and can add others through
+`PUT /api/editors/:email`. Remove the uid again once the list has an admin. With neither, nobody can
+write.
+
+**Ending live sessions** when an editor is removed needs `LIVE_DATABASE_URL`, the URL of this app's
+own Realtime Database instance. Without it, or if the write fails, the removal still stands and a
+session that is already open lasts until its token expires.
 
 **Same origin only.** The API sends no CORS headers, and the app loads images with
 `crossOrigin="anonymous"` to read their pixels. So serve `/api/**` from the page's own origin and set
@@ -45,5 +62,23 @@ in `src/db/release.ts`. `workspaces` holds shared project settings and nothing a
 looks at them; that is `user_profiles`, where row-level security limits the API to the caller's row.
 
 `node dist/migrate.js upgrade` leaves the database closed to the API until `node dist/migrate.js
-reopen`. Both take `DATABASE_URL` with the migrator's login. After the first install, db-kit
-refuses to upgrade without a `backup` hook, which the next release has to add.
+reopen`. Both take `DATABASE_URL` with the migrator's login.
+
+To name the first admins, give the upgrade that creates the allowlist (`2026-12-31.2`)
+`--choices=choices.json`, holding `{ "initialAdmins": ["name@example.com"] }`. Later upgrades ignore it.
+
+**Upgrading a database already in use needs a backup**, taken after the database closes. Set one of
+these; with neither, the upgrade is refused and nothing changes:
+
+- `BACKUP_DIR`: writes a `pg_dump` there and checks that it can be read. `pg_dump` 18 must be on PATH.
+  The API image does not have it, so run this from an operator's machine, and keep the file.
+- `BACKUP_COMMAND`: a shell command that starts a new backup, waits for it, and prints its id as the
+  last line. For the shared instance, the org's backup job (ops `docs/db-backups.md`):
+
+  ```sh
+  BACKUP_COMMAND="gcloud run jobs execute fg-db-backup --project=fairground-db --region=us-west1 --wait --format='value(metadata.name)'"
+  ```
+
+  This has not been run against AlloyDB yet; check that the job's log shows a new dump of `mappainter`.
+
+If a backup fails, the database stays closed: run `upgrade` again, or `reopen` to let the old API resume.

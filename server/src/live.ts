@@ -19,15 +19,21 @@ export interface RevocationDatabase {
 
 export const isLiveDocument = (kind: string, id: string) => kind === LIVE_KIND && isDocId(`${kind}_${id}`);
 
-/** Mints the `lv` token for one document, or returns null when `authorize` refuses. */
+/**
+ * Why there is no session (§ 6.3, § 7.5). The client ends as `closed` when the document is gone, and
+ * as `access-removed`, dropping what it had not sent, when the person may not open it.
+ */
+export type LiveRefusal = 'not_found' | 'access_removed';
+
+/** Mints the `lv` token for one document, or says why `authorize` refused. */
 export async function createLiveSession(
   auth: Pick<AuthService, 'createCustomToken'>,
-  { kind, id, uid, authorize }: { kind: string; id: string; uid: string; authorize: () => Promise<LiveMode | null> },
+  { kind, id, uid, authorize }: { kind: string; id: string; uid: string; authorize: () => Promise<LiveMode | { refused: LiveRefusal }> },
 ) {
   // Before the permission is read, so that a removal which commits later always outdates this claim (§ 3.2).
   const issuedAt = Date.now();
   const mode = await authorize();
-  if (!mode) return null;
+  if (typeof mode === 'object') return mode;
   const docId = formatDocId(kind, id);
   const claims = sessionClaims(LIVE_APP, docId, mode, issuedAt);
   return { docId, mode, token: await auth.createCustomToken(uid, claims), expiresAt: claims.lv.x };
@@ -35,7 +41,7 @@ export async function createLiveSession(
 
 /**
  * Ends every live session `uid` has in this app. Call it after committing any change that takes
- * a person's access away (§ 3.4). Nothing does yet: there are no per-workspace permissions.
+ * a person's access away (§ 3.4): here, removing them from the allowlist.
  */
 export async function revokeLiveAccess(database: RevocationDatabase, uid: string): Promise<void> {
   const since = Date.now() + TIMINGS.revocationMargin;

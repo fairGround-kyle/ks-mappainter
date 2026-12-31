@@ -1,8 +1,11 @@
 import type { CloudAdapter, Peers, WorkspaceSummary } from '../storage/types';
 import type { SavedView } from './ui-settings';
 
-/** null = no cloud / not signed in; writer = read+write (GitHub or Google); guest = read-only. */
-export type Role = 'writer' | 'guest' | null;
+/**
+ * null = no cloud / not signed in; writer = read+write (GitHub or Google); guest = read-only;
+ * viewer = signed in, but read-only because `mappainter-api` does not have them on its editor list.
+ */
+export type Role = 'writer' | 'viewer' | 'guest' | null;
 export type ConnState = 'init' | 'connecting' | 'ok' | 'error';
 
 /** In-memory state of this tab. Nothing here is saved or shared as settings. */
@@ -11,7 +14,7 @@ export const session = {
   cloud: null as CloudAdapter | null,
   connState: 'init' as ConnState,
   role: null as Role,
-  /** How a writer signed in; null for guests and when signed out. */
+  /** How a writer or viewer signed in; null for guests and when signed out. */
   provider: null as 'github' | 'google' | null,
   /** Empty for Google users. */
   ghLogin: '',
@@ -41,12 +44,12 @@ export const session = {
   imageName: '',
 };
 
-/** Writes are allowed with no cloud (pure local) or when signed in; guests are read-only. */
+/** Writes are allowed with no cloud (pure local) or when signed in as an editor; guests and viewers are read-only. */
 export const canWrite = () => !session.cloud || session.role === 'writer';
 
-/** The signed-in writer's name, for showing to people. */
+/** The signed-in writer's or viewer's name, for showing to people. */
 export const accountLabel = () => (session.provider === 'google' ? session.accountName : session.ghLogin);
 /** What marks a workspace as this person's own. A Google name is not unique, so it is not used. */
 export const ownerKey = () => (session.provider === 'google' ? 'uid:' + session.uid : session.ghLogin);
-/** The ways to sign in that the backend offers, for messages. */
-export const signInChoices = () => (session.cloud?.auth.signInGoogle ? 'Google or GitHub' : 'GitHub');
+/** What to sign in with to be able to write, for messages. */
+export const signInChoices = () => (session.role === 'viewer' ? 'an account on the editor list' : session.cloud?.auth.signInGoogle ? 'Google or GitHub' : 'GitHub');

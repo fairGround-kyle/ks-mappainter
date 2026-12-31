@@ -81,3 +81,23 @@ export const userProfiles = pgTable('user_profiles', {
   check('user_profiles_json_check', sql`jsonb_typeof(${t.bookmarks}) = 'object' AND jsonb_typeof(${t.views}) = 'object'`),
   pgPolicy('user_profiles_own_row', { for: 'all', using: isOwnProfile, withCheck: isOwnProfile }),
 ]);
+
+/**
+ * Who may write, and who may change this list. Checked on every request that needs it; roles never go
+ * in Firebase custom claims, which every fairground-labs app shares.
+ */
+export const allowedEditors = pgTable('allowed_editors', {
+  /** As `normalizeEmail` (src/email.ts) returns it. */
+  email: text('email').primaryKey(),
+  role: text('role', { enum: ['editor', 'admin'] }).notNull(),
+  /** The Firebase uid this person last used the API with, so that removing them can end their live sessions. */
+  uid: text('uid'),
+  note: text('note'),
+  createdAt,
+  updatedAt,
+}, (t) => [
+  check('allowed_editors_email_check', sql`${t.email} = lower(${t.email}) AND ${t.email} ~ '^[^[:space:]@]+@[^[:space:]@]+$' AND char_length(${t.email}) <= 254`),
+  check('allowed_editors_role_check', sql`${t.role} IN ('editor', 'admin')`),
+  check('allowed_editors_uid_check', sql`${t.uid} <> ''`),
+  check('allowed_editors_note_check', sql`char_length(${t.note}) <= 500`),
+]);

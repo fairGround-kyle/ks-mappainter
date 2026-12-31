@@ -6,7 +6,10 @@ import pg from 'pg';
 import { createApp, type AppOptions } from '../src/app.ts';
 import type { AuthService } from '../src/auth.ts';
 import { createMemoryBlobStore } from '../src/blobs.ts';
-import { releaseConfig } from '../src/db/release.ts';
+import { createReleaseConfig } from '../src/db/release.ts';
+
+/** No backup is configured: a test that upgrades a database in use supplies its own hook. */
+export const releaseConfig = createReleaseConfig({});
 
 const SERVER_URL = process.env.DATABASE_URL ?? 'postgres:///postgres?host=/var/run/postgresql';
 
@@ -42,7 +45,7 @@ export async function createScratchDatabase() {
   const admin = new pg.Pool({ connectionString, max: 2 });
   const apiPool = new pg.Pool({ connectionString, max: 3, options: `-c role=${api}` });
   return {
-    api: api!, admin, apiPool,
+    api: api!, url: connectionString, admin, apiPool,
     asMigrator: <T>(fn: (client: pg.Client) => Promise<T>) => withClient({ connectionString, options: `-c role=${migrator}` }, fn),
     async drop() {
       await Promise.all([admin.end(), apiPool.end()]);
@@ -55,10 +58,15 @@ export async function createScratchDatabase() {
 }
 export type ScratchDatabase = Awaited<ReturnType<typeof createScratchDatabase>>;
 
+/** Everyone on the allowlist, by uid. Their addresses are `<uid>@example.com`. */
+export const EDITORS = ['alex', 'sam', 'racer', 'other', 'hoarder', 'fresh'];
+export const ADMIN = 'google.com:root';
+
 export async function createMigratedDatabase(): Promise<ScratchDatabase> {
   const db = await createScratchDatabase();
   try {
-    await db.asMigrator(async (c) => { await upgrade(c, releaseConfig); await reopen(c, releaseConfig); });
+    await db.asMigrator(async (c) => { await upgrade(c, releaseConfig, { choices: { initialAdmins: ['root@example.com'] } }); await reopen(c, releaseConfig); });
+    await db.admin.query("INSERT INTO allowed_editors (email, role) SELECT u || '@example.com', 'editor' FROM unnest($1::text[]) AS u", [EDITORS]);
   } catch (error) {
     await db.drop();
     throw error;
@@ -66,13 +74,20 @@ export async function createMigratedDatabase(): Promise<ScratchDatabase> {
   return db;
 }
 
-/** Tokens are `<provider>:<uid>`. */
+/**
+ * Tokens are `<provider>:<uid>[:<tenant>[:<email>[:unverified]]]`. Without an address it is
+ * `<uid>@example.com`, except for a guest, who has none.
+ */
 export const fakeAuth: AuthService = {
   async verifyIdToken(token) {
     if (token === 'outage') throw Object.assign(new Error('Error fetching public keys for Google certs: '), { code: 'auth/argument-error' });
-    const [provider, uid, tenant] = token.split(':');
+    const [provider, uid, tenant, email, unverified] = token.split(':');
     if (!uid) throw Object.assign(new Error('Decoding Firebase ID token failed'), { code: 'auth/argument-error' });
-    return { uid, firebase: { sign_in_provider: provider!, tenant } };
+    return {
+      uid,
+      ...(provider !== 'anonymous' && { email: email || `${uid}@example.com`, email_verified: !unverified }),
+      firebase: { sign_in_provider: provider!, tenant: tenant || undefined },
+    };
   },
   createCustomToken: async (uid, claims) => JSON.stringify({ uid, claims }),
 };
@@ -102,6 +117,8 @@ export async function startApp(options: Partial<AppOptions> & Pick<AppOptions, '
 }
 
 export const ALEX = 'github.com:alex', SAM = 'google.com:sam', GUEST = 'anonymous:guest1';
+/** Signed in properly, but not on the allowlist. */
+export const STRANGER = 'google.com:stranger';
 
 export const project = {
   name: 'Sunset', imageId: null, mapsW: 12, mapsH: 6, fit: 'cover', algo: 'ordered', startX: -26176, startY: 6208, colSize: 1.15,
