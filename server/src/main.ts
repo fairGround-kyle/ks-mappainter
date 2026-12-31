@@ -1,0 +1,53 @@
+/*
+ * mappainter-api on Cloud Run. Environment:
+ *
+ * DATABASE_URL    the login must be a member of <db>_api
+ * ASSETS_BUCKET   the image bucket
+ * ADMIN_UIDS      Firebase uids that may delete any workspace, separated by commas (optional)
+ * GOOGLE_CLOUD_PROJECT, COMMIT_SHA, PORT
+ */
+import { createServer } from 'node:http';
+import { Storage } from '@google-cloud/storage';
+import { initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import pg from 'pg';
+import { createApp } from './app.ts';
+import { createGcsBlobStore } from './blobs.ts';
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set`);
+  return value;
+}
+
+/** The message and code only: a pg error can carry a whole row. */
+function logError(error: unknown): void {
+  const { code, message } = ((error as { cause?: unknown })?.cause ?? error) as { code?: unknown; message?: unknown };
+  console.error(JSON.stringify({ severity: 'ERROR', event: 'request_failed', code, message }));
+}
+
+const pool = new pg.Pool({
+  connectionString: required('DATABASE_URL'),
+  max: 3,
+  connectionTimeoutMillis: 5_000,
+  // A schema upgrade waits up to 60 s for every open connection to end.
+  idleTimeoutMillis: 10_000,
+  maxLifetimeSeconds: 30,
+  options: '-c statement_timeout=15000 -c idle_in_transaction_session_timeout=15000',
+});
+pool.on('error', logError); // an idle connection that breaks is replaced
+
+const server = createServer(createApp({
+  pool,
+  auth: getAuth(initializeApp({ projectId: required('GOOGLE_CLOUD_PROJECT') })),
+  blobs: createGcsBlobStore(new Storage().bucket(required('ASSETS_BUCKET'))),
+  adminUids: new Set((process.env.ADMIN_UIDS ?? '').split(',').map((s) => s.trim()).filter(Boolean)),
+  commit: process.env.COMMIT_SHA ?? 'dev',
+  onError: logError,
+}));
+server.listen(Number(process.env.PORT ?? 8080), () => console.log(JSON.stringify({ event: 'listening', address: server.address() })));
+
+process.once('SIGTERM', () => {
+  server.close(() => void pool.end());
+  server.closeIdleConnections();
+});

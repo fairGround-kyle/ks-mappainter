@@ -1,6 +1,7 @@
 import type { DitherAlgo } from '../engine/dither';
 import type { FitMode } from '../engine/fit';
 import type { MaterialPrefs } from '../engine/materials';
+import type { Column, SavedView } from '../state/ui-settings';
 
 /** A saved workspace: shared project settings + metadata. Never holds per-user UI settings. */
 export interface WorkspaceDocument {
@@ -23,8 +24,10 @@ export type StoredWorkspace = Partial<WorkspaceDocument>;
 
 export type Unsubscribe = () => void;
 
-/** Workspace persistence. #55 (`mappainter-api`) replaces the cloud implementation of this. */
+/** Workspace persistence: this browser, Firebase, or `mappainter-api` (api-adapter.ts). */
 export interface WorkspaceStore {
+  /** An id for a new workspace, when the store has rules about ids. */
+  newId?(): string;
   list(): Promise<WorkspaceSummary[]>;
   load(id: string): Promise<StoredWorkspace | null>;
   save(id: string, doc: WorkspaceDocument): Promise<void>;
@@ -33,6 +36,30 @@ export interface WorkspaceStore {
 export interface LiveWorkspaceStore extends WorkspaceStore {
   /** Calls back with the current document, then again on every change. */
   subscribe(id: string, cb: (doc: StoredWorkspace | null) => void): Unsubscribe;
+}
+
+/** A shared image. `path` is what a workspace saves as its `imagePath`; it ends in the file name. */
+export interface SharedImage { path: string; name: string }
+export interface ImageLibrary {
+  list(): Promise<SharedImage[]>;
+  upload(blob: Blob, fileName: string): Promise<SharedImage>;
+  /** Where the browser can load a shared image from. */
+  url(path: string): string;
+}
+
+/** One person's UI settings, kept for them across browsers. Never part of a workspace. */
+export interface UserProfile {
+  displayName: string | null;
+  cursorColor: string | null;
+  teleportY: string | null;
+  /** Both by workspace id. */
+  bookmarks: Record<string, Column>;
+  views: Record<string, SavedView>;
+}
+/** Always the signed-in person's own profile. `save` replaces all of it. */
+export interface ProfileStore {
+  load(): Promise<UserProfile>;
+  save(profile: UserProfile): Promise<void>;
 }
 
 /** What one browser session broadcasts about its user. */
@@ -66,11 +93,16 @@ export interface AuthAdapter {
 }
 
 /** Everything the app needs from a cloud backend. */
-export interface CloudAdapter { store: LiveWorkspaceStore; live: LivePresence; auth: AuthAdapter }
+export interface CloudAdapter {
+  store: LiveWorkspaceStore; live: LivePresence; auth: AuthAdapter;
+  /** Absent = images are in the GitHub repo (the Firebase adapter). */
+  images?: ImageLibrary;
+  profile?: ProfileStore;
+}
 
 /** What an adapter may ask of, or report to, the app. */
 export interface CloudHost {
-  identity(): { uid: string; sessionId: string; signedIn: boolean };
+  identity(): { uid: string; sessionId: string; signedIn: boolean; login: string };
   presence(): Presence;
   onGitHubCredential(cred: { token?: string; login?: string }): void;
 }

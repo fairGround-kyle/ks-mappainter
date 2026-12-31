@@ -48,7 +48,7 @@ async function createWorkspace(defaultName: string) {
   if (!canWrite()) { setWsStatus('Sign in with GitHub to save.'); return; }
   const typed = prompt('Name this workspace:', defaultName); if (typed === null) return;
   const name = typed.trim() || defaultName, { cloud } = session;
-  const id = 'ws_' + Math.random().toString(36).slice(2, 9);
+  const id = store().newId?.() ?? 'ws_' + Math.random().toString(36).slice(2, 9);
   session.wsId = id; session.wsOwner = cloud ? session.ghLogin : '';
   localStorage.setItem(LAST_WS_KEY, id);
   await store().save(id, captureWorkspace(name));

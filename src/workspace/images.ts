@@ -43,11 +43,12 @@ export function loadFromSource(img: HTMLImageElement, mode: LoadMode): void {
   }
 }
 
-/* ---- shared image library (GitHub repo) ---- */
+/* ---- shared image library: the cloud adapter's, else the GitHub repo ---- */
 const contentsUrl = (path: string) => `https://api.github.com/repos/${REPO.owner}/${REPO.name}/contents/${path}`;
 const rawUrl = (path: string) => `https://raw.githubusercontent.com/${REPO.owner}/${REPO.name}/${REPO.branch}/${path}`;
 
 export async function listRepoImages(): Promise<{ path: string; name: string }[]> {
+  if (session.cloud?.images) return session.cloud.images.list();
   const r = await fetch(`${contentsUrl(REPO.dir)}?ref=${REPO.branch}`);
   if (r.status === 404) return [];
   if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -63,15 +64,24 @@ export function loadRepoImage(path: string, mode: LoadMode, onLoaded?: () => voi
     onLoaded?.();
   };
   img.onerror = () => setWsStatus('Could not load shared image: ' + path);
-  img.src = rawUrl(path);
+  img.src = session.cloud?.images?.url(path) ?? rawUrl(path);
 }
 
 const blobToB64 = (blob: Blob) => new Promise<string>((res, rej) => {
   const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob);
 });
 
-/** Commit the just-loaded local image to the shared library, as the signed-in GitHub user. */
+/** Add the just-loaded local image to the shared library, as the signed-in user. */
 export async function publishImage(blob: Blob, fileName: string): Promise<void> {
+  const library = session.cloud?.images;
+  if (library) {
+    try {
+      const { path, name } = await library.upload(blob, fileName);
+      project.imagePath = path; session.imageName = name;
+      $('srcInfo').textContent = `Image: ${name}`;
+    } catch (e: any) { setWsStatus('Publish failed: ' + e.message); }
+    return;
+  }
   const token = (localStorage.getItem('mcmp_gh_token') || '').trim(); // OAuth token from GitHub sign-in
   if (!token) { setWsStatus('Sign in with GitHub to publish.'); return; }
   const name = (fileName || 'image.png').replace(/[^\w.\-]+/g, '_');

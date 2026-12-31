@@ -1,7 +1,7 @@
 export interface BuildInfo { version: string; sha: string; url: string; date: string; msg: string }
 
 declare global {
-  interface Window { __MCMP_BUILD__?: BuildInfo }
+  interface Window { __MCMP_BUILD__?: BuildInfo; __MCMP_API__?: ApiConfig }
 }
 
 /** Stamped into index.html by the Pages deploy workflow; "dev" when run unstamped. */
@@ -24,6 +24,19 @@ export const FIREBASE_CONFIG: FirebaseConfig | null = {
   messagingSenderId: '86004054229',
   appId: '1:86004054229:web:4cefba5a9fe5303d44ca5c',
 };
+
+export interface ApiConfig {
+  /** Where `/api/*` is: '' for the page's own origin. */
+  baseUrl: string;
+  /** The `fairground-labs` web config, used for sign-in only. */
+  firebase: FirebaseConfig;
+}
+
+/**
+ * Set `window.__MCMP_API__` before the app loads to use `mappainter-api` in place of
+ * FIREBASE_CONFIG. GitHub Pages never sets it; the `fg-labs-mappainter` site will (#57).
+ */
+export const API_CONFIG: ApiConfig | null = window.__MCMP_API__ ?? null;
 
 /** GitHub logins are case-insensitive — compare lowercased. */
 export const ADMIN_LOGIN = 'fairground-co';

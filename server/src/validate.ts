@@ -1,0 +1,56 @@
+import { z } from 'zod';
+import { HttpError } from './http.ts';
+
+const uuid = z.string().regex(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, 'must be a lowercase UUID');
+const int32 = z.int32();
+const blocks = z.array(z.string().min(1).max(100)).max(200);
+const mapKeys = z.array(z.string().regex(/^\d{1,2},\d{1,2}$/)).max(32 * 32);
+const entries = <T extends z.ZodType>(key: z.ZodType<string, string>, value: T) =>
+  z.record(key, value).refine((r) => Object.keys(r).length <= 500, 'has more than 500 entries');
+
+/** Strict, so a client that sends UI settings with a workspace is told, not silently obeyed. */
+const project = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  imageId: uuid.nullable(),
+  mapsW: z.int().min(1).max(32),
+  mapsH: z.int().min(1).max(32),
+  fit: z.enum(['contain', 'cover', 'stretch']),
+  algo: z.enum(['fs', 'ordered', 'none']),
+  startX: int32,
+  startY: int32,
+  colSize: z.number().positive().max(10),
+  prefs: entries(z.string().regex(/^\d{1,3}$/), z.strictObject({ order: blocks.optional(), excl: blocks.optional() })),
+  done: mapKeys,
+  skip: mapKeys,
+});
+export type ProjectInput = z.infer<typeof project>;
+
+export const createWorkspaceBody = project.extend({ id: uuid.optional() });
+export const updateWorkspaceBody = project.extend({ revision: z.int().positive().optional() });
+
+const column = z.strictObject({ x: int32, y: int32 });
+const workspaceKey = z.string().regex(/^[\w-]{1,64}$/);
+
+/** The whole profile: a PUT replaces all of it. */
+export const profileBody = z.strictObject({
+  displayName: z.string().trim().min(1).max(80).nullable(),
+  cursorColor: z.string().toLowerCase().regex(/^#[0-9a-f]{6}$/).nullable(),
+  tpY: z.int().min(-10_000).max(10_000).nullable(),
+  bookmarks: entries(workspaceKey, column),
+  views: entries(workspaceKey, z.strictObject({
+    zoom: z.number().positive().max(1000).optional(),
+    panX: z.number().optional(),
+    panY: z.number().optional(),
+    sel: column.nullable().optional(),
+  })),
+});
+export type Profile = z.infer<typeof profileBody>;
+
+export function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  const issues = result.error.issues.slice(0, 20).map((i) => ({ path: i.path.join('.'), message: i.message }));
+  throw new HttpError(422, 'invalid_body', 'The body is not valid.', { issues });
+}
+
+export const isUuid = (value: string) => uuid.safeParse(value).success;
