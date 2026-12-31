@@ -46,7 +46,8 @@ spec:
               value: postgres://mappainter-api%40fairground-labs.iam@127.0.0.1:5432/mappainter?sslmode=disable
             # Set with #53 and #57, once they exist:
             #   LIVE_DATABASE_URL  the fg-labs-mappainter Realtime Database instance, so that removing
-            #                      an editor ends their live sessions at once
+            #                      an editor ends their live sessions at once and open tabs hear of
+            #                      saved changes
             #   ADMIN_UIDS         only while the allowlist has no admin (server/README.md)
           resources:
             limits:

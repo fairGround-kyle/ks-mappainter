@@ -1,0 +1,8 @@
+{
+  "hosting": {
+    "site": "fg-labs-mappainter",
+    "public": "dist",
+    "rewrites": [{ "source": "/api/**", "run": { "serviceId": "mappainter-api", "region": "us-west1" } }]
+  },
+  "database": [{ "instance": "fg-labs-mappainter", "rules": "firebase/fg-labs-mappainter.database.rules.json" }]
+}

@@ -23,10 +23,12 @@ export interface AppOptions {
   revocationDb?: RevocationDatabase | undefined;
   commit?: string;
   /**
-   * Called after an update commits, before the reply. #56 raises `workspaceRev/{id}` here. If it
-   * fails the update still stands, so the failure is logged and the reply is unchanged.
+   * Called after an update commits, before the reply; main.ts raises `workspaceRev/{id}` here. If
+   * it fails the update still stands, so the failure is logged and the reply is unchanged.
    */
   onWorkspaceUpdated?: (id: string, revision: number) => Promise<void> | void;
+  /** The same, after a delete commits; main.ts removes `workspaceRev/{id}` here. */
+  onWorkspaceDeleted?: (id: string) => Promise<void> | void;
   onError?: (error: unknown) => void;
 }
 
@@ -78,7 +80,7 @@ function toHttpError(error: unknown): HttpError | null {
   }
 }
 
-export function createApp({ pool, auth, blobs, adminUids = new Set(), revocationDb, commit = 'dev', onWorkspaceUpdated, onError = console.error }: AppOptions): RequestListener {
+export function createApp({ pool, auth, blobs, adminUids = new Set(), revocationDb, commit = 'dev', onWorkspaceUpdated, onWorkspaceDeleted, onError = console.error }: AppOptions): RequestListener {
   const store = createStore(pool);
 
   /** Read again for every request, never cached, so a removal takes effect at once. */
@@ -164,6 +166,11 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), revocation
       if (!isUuid(id!)) throw notFound('workspace');
       const refused = await store.deleteWorkspace({ uid, isAdmin }, id!, ifMatchRevision(req));
       if (refused) refuse(refused);
+      try {
+        await onWorkspaceDeleted?.(id!);
+      } catch (error) {
+        onError(error);
+      }
       return { status: 204 };
     }],
 

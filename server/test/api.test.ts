@@ -6,13 +6,18 @@ import { ADMIN, ALEX, createMigratedDatabase, GUEST, PNG, project, SAM, startApp
 let db: ScratchDatabase;
 let app: Awaited<ReturnType<typeof startApp>>;
 const onWorkspaceUpdated = vi.fn<(id: string, revision: number) => Promise<void>>();
+const onWorkspaceDeleted = vi.fn<(id: string) => Promise<void>>();
 
 beforeAll(async () => {
   db = await createMigratedDatabase();
-  app = await startApp({ pool: db.apiPool, onWorkspaceUpdated, adminUids: new Set(['boss']) });
+  app = await startApp({ pool: db.apiPool, onWorkspaceUpdated, onWorkspaceDeleted, adminUids: new Set(['boss']) });
 });
 afterAll(async () => { await app?.close(); await db?.drop(); });
-beforeEach(() => { onWorkspaceUpdated.mockReset().mockResolvedValue(); app.errors.length = 0; });
+beforeEach(() => {
+  onWorkspaceUpdated.mockReset().mockResolvedValue();
+  onWorkspaceDeleted.mockReset().mockResolvedValue();
+  app.errors.length = 0;
+});
 
 const create = async (as = ALEX, body: object = project) => (await app.call('POST', '/api/workspaces', { as, body })).body.workspace;
 const put = (id: string, revision: number | null, body: object = project, as = ALEX) =>
@@ -67,6 +72,17 @@ describe('workspaces', () => {
     onWorkspaceUpdated.mockRejectedValueOnce(new Error('RTDB is down'));
     expect((await put(id, 1)).status).toBe(200);
     expect(app.errors).toHaveLength(1);
+  });
+
+  it('reports a committed delete, and keeps it when the hook fails', async () => {
+    const { id } = await create();
+    expect((await app.call('DELETE', `/api/workspaces/${id}`, { as: SAM })).status).toBe(403);
+    expect(onWorkspaceDeleted).not.toHaveBeenCalled();
+    onWorkspaceDeleted.mockRejectedValueOnce(new Error('RTDB is down'));
+    expect((await app.call('DELETE', `/api/workspaces/${id}`, { as: ALEX })).status).toBe(204);
+    expect(onWorkspaceDeleted.mock.calls).toEqual([[id]]);
+    expect(app.errors).toHaveLength(1);
+    expect((await app.call('GET', `/api/workspaces/${id}`)).status).toBe(404);
   });
 
   it('refuses UI settings, bad values and an image that does not exist', async () => {

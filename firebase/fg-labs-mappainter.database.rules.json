@@ -1,0 +1,80 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "liveRevoked": {
+      ".read": false,
+      ".write": false
+    },
+    "presence": {
+      "mappainter": {
+        "$docId": {
+          ".read": "auth.token.lv.a === 'mappainter' && auth.token.lv.d === $docId && $docId.matches(/^[a-z][a-z0-9]{1,23}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/) && (auth.token.lv.m === 'w' || auth.token.lv.m === 'r') && auth.token.lv.i > 0 && auth.token.lv.x > now && (!root.child('liveRevoked').child('mappainter').child(auth.uid).exists() || root.child('liveRevoked').child('mappainter').child(auth.uid).child('since').val() < auth.token.lv.i)",
+          "$uid": {
+            "$connId": {
+              ".write": "auth != null && auth.uid === $uid && $docId.matches(/^[a-z][a-z0-9]{1,23}_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/) && $connId.matches(/^[-_0-9A-Za-z]{20}$/) && (!newData.exists() || (auth.token.lv.a === 'mappainter' && auth.token.lv.d === $docId && (auth.token.lv.m === 'w' || auth.token.lv.m === 'r') && auth.token.lv.i > 0 && auth.token.lv.x > now && (!root.child('liveRevoked').child('mappainter').child(auth.uid).exists() || root.child('liveRevoked').child('mappainter').child(auth.uid).child('since').val() < auth.token.lv.i)))",
+              ".validate": "newData.hasChildren(['v', 'name', 'color', 'mode', 'state', 'since', 'seen'])",
+              "v": {
+                ".validate": "newData.val() === 1"
+              },
+              "name": {
+                ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 80"
+              },
+              "color": {
+                ".validate": "newData.isString() && newData.val().matches(/^cat-([1-9]|1[0-2])$/)"
+              },
+              "avatar": {
+                ".validate": "newData.isString() && newData.val().beginsWith('https://') && newData.val().length <= 512"
+              },
+              "mode": {
+                ".validate": "newData.val() === auth.token.lv.m"
+              },
+              "state": {
+                ".validate": "newData.val() === 'active' || newData.val() === 'idle'"
+              },
+              "since": {
+                ".validate": "newData.val() === now || newData.val() === data.val()"
+              },
+              "seen": {
+                ".validate": "newData.val() === now || newData.val() === data.val()"
+              },
+              "yc": {
+                ".validate": "newData.isNumber()"
+              },
+              "cur": {
+                ".validate": "newData.hasChildren(['s'])",
+                "s": {
+                  ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64"
+                },
+                "x": {
+                  ".validate": "newData.isNumber()"
+                },
+                "y": {
+                  ".validate": "newData.isNumber()"
+                },
+                "r": {
+                  ".validate": "newData.isString() && newData.val().length <= 512"
+                },
+                "$other": {
+                  ".validate": false
+                }
+              },
+              "sel": {
+                ".validate": "newData.isString() && newData.val().length <= 256"
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "workspaceRev": {
+      "$workspaceId": {
+        ".read": "auth.token.lv.a === 'mappainter' && auth.token.lv.d === 'workspace_' + $workspaceId && (auth.token.lv.m === 'w' || auth.token.lv.m === 'r') && auth.token.lv.i > 0 && auth.token.lv.x > now && (!root.child('liveRevoked').child('mappainter').child(auth.uid).exists() || root.child('liveRevoked').child('mappainter').child(auth.uid).child('since').val() < auth.token.lv.i)",
+        ".write": false
+      }
+    }
+  }
+}

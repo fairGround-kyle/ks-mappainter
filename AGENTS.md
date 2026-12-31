@@ -82,7 +82,8 @@ tests/        Vitest unit tests
 server/       mappainter-api (Cloud Run + PostgreSQL), its own npm package — see server/README.md
 dist/         build output — git-ignored; what Pages publishes
 palette.json  the Minecraft map-colour palette — DATA, not code
-firebase/     database.rules.json (RTDB security rules)
+firebase/     RTDB security rules: database.rules.json (mcmappainter, live today) and
+              fg-labs-mappainter.database.rules.json (the new sandbox); firebase.json names only the new one
 examples/     regression fixtures + a legacy palette
 images/       user-uploaded map art, committed by the app itself — see below
 .github/      one workflow: the Pages deploy

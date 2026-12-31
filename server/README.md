@@ -50,6 +50,15 @@ write.
 own Realtime Database instance. Without it, or if the write fails, the removal still stands and a
 session that is already open lasts until its token expires.
 
+**Telling open tabs about changes** uses the same database. After a `PUT` commits, the API raises
+`workspaceRev/{id}` to the new revision (never lower); a `DELETE` removes it. A live session for the
+workspace may read it, and nothing else may write it. The reply waits at most 3 seconds, and a
+failure is only logged: the change stands, and a tab catches up at the next revision it hears of.
+
+The rules are in `../firebase/fg-labs-mappainter.database.rules.json`, and `../firebase.json` names
+the instance and the Hosting site (ops `docs/labs-hosting.md`). `../firebase/database.rules.json` is
+the old `mcmappainter` project's. Neither is deployed by CI, and the new ones not at all yet (#53).
+
 **Same origin only.** The API sends no CORS headers, and the app loads images with
 `crossOrigin="anonymous"` to read their pixels. So serve `/api/**` from the page's own origin and set
 `baseUrl: ''` in `window.__MCMP_API__`: a Firebase Hosting rewrite in production, or a Vite dev proxy

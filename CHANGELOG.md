@@ -8,6 +8,16 @@ is a **build number**, not a release: `deploy.yml` computes it from `git rev-lis
 HEAD` at deploy time. It moves on docs commits and cannot express a breaking change.
 Replacing it is #11.
 
+## 2026-12-31 — Workspace revision ping and sandbox database rules (#56, part 1)
+
+Server and configuration only; nothing is deployed and the live site is unchanged.
+
+- **Saving a workspace announces its new revision** at `workspaceRev/{id}` in the Realtime Database,
+  and deleting it removes the entry. The app does not listen yet.
+- **Added rules for the `fg-labs-mappainter` database** (presence and the revision ping only) and a
+  `firebase.json` that names it and the Hosting site.
+- **A failed `pg_dump` backup no longer leaves a partial `.dump` file behind.**
+
 ## 2026-12-31 — Editor allowlist (#62)
 
 Applies only where the app uses `mappainter-api`; the live site is unchanged.
