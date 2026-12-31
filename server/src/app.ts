@@ -153,8 +153,11 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = '
     }],
 
     // The uid is always the caller's own, from the token. No route takes someone else's.
-    ['GET', /^\/api\/profile$/, async ({ user }) =>
-      ({ status: 200, body: { profile: await store.getProfile(requireWriter(user).uid) ?? EMPTY_PROFILE } })],
+    // `isAdmin` only tells the app which controls to enable; deletion checks the list itself.
+    ['GET', /^\/api\/profile$/, async ({ user }) => {
+      const { uid } = requireWriter(user);
+      return { status: 200, body: { profile: await store.getProfile(uid) ?? EMPTY_PROFILE, isAdmin: adminUids.has(uid) } };
+    }],
 
     ['PUT', /^\/api\/profile$/, async ({ req, user }) => {
       const { uid } = requireWriter(user);

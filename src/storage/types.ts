@@ -56,9 +56,11 @@ export interface UserProfile {
   bookmarks: Record<string, Column>;
   views: Record<string, SavedView>;
 }
+/** `isAdmin`: the caller may delete any workspace. It is read-only, and never saved. */
+export type LoadedProfile = UserProfile & { isAdmin?: boolean };
 /** Always the signed-in person's own profile. `save` replaces all of it. */
 export interface ProfileStore {
-  load(): Promise<UserProfile>;
+  load(): Promise<LoadedProfile>;
   save(profile: UserProfile): Promise<void>;
 }
 
@@ -82,13 +84,20 @@ export interface LivePresence {
   peek(id: string): Promise<string[]>;
 }
 
-export interface AuthUser { uid: string; isAnonymous: boolean; displayName: string | null }
+export interface AuthUser {
+  uid: string; isAnonymous: boolean; displayName: string | null;
+  /** How they signed in, e.g. `google.com`. Absent = GitHub (the Firebase adapter). */
+  provider?: string;
+}
 export interface AuthAdapter {
   onChange(cb: (user: AuthUser | null) => void): void;
   signInGitHub(): Promise<void>;
   /** Popup-blocker fallback: navigates away and back. */
   signInGitHubRedirect(): Promise<void>;
   signInGuest(): Promise<void>;
+  /** Absent = the backend does not offer Google (the Firebase adapter). */
+  signInGoogle?(): Promise<void>;
+  signInGoogleRedirect?(): Promise<void>;
   signOut(): Promise<void>;
 }
 

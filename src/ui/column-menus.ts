@@ -1,10 +1,12 @@
 import { $, closest } from '../dom';
 import { userColor } from '../state/identity';
 import { project } from '../state/project-settings';
+import { session } from '../state/session';
 import { setTeleportY, ui } from '../state/ui-settings';
 import { centerOn } from '../viewport/navigation';
 import { scheduleRender } from '../viewport/render';
 import { broadcastSel } from '../workspace/presence';
+import { noteBookmark, noteProfile } from '../workspace/profile-sync';
 import { renderColumn } from './column-list';
 import { setWsStatus } from './status';
 
@@ -37,12 +39,14 @@ function initBookmark() {
   };
   menu.addEventListener('click', e => {
     const b = closest<HTMLButtonElement>(e, 'button'); if (!b || b.disabled) return;
-    if (b.dataset.bm === 'set') { if (ui.selected) { ui.bookmark = { ...ui.selected }; setWsStatus('Column bookmarked.'); } }
+    if (b.dataset.bm === 'set') { if (ui.selected) { ui.bookmark = { ...ui.selected }; noteBookmark(session.wsId, ui.bookmark); setWsStatus('Column bookmarked.'); } }
     else if (b.dataset.bm === 'return') { if (ui.bookmark) { ui.selected = { ...ui.bookmark }; centerOn(ui.bookmark.x + 0.5, ui.bookmark.y + 8); renderColumn(); broadcastSel(); } }
-    else if (b.dataset.bm === 'clear') { ui.bookmark = null; setWsStatus('Bookmark cleared.'); }
+    else if (b.dataset.bm === 'clear') { ui.bookmark = null; noteBookmark(session.wsId, null); setWsStatus('Bookmark cleared.'); }
     closeMenus(); updateBmBtn(); scheduleRender();
   });
 }
+
+function saveY(y: string) { setTeleportY(ui, y); noteProfile('teleportY', y); }
 
 function askY(def: string): string | null {
   const v = prompt('Y level (elevation) for /tp:', def); if (v === null) return null;
@@ -62,10 +66,10 @@ function initTeleport() {
   $('tpBtn').onclick = e => { e.stopPropagation(); showMenu($('tpMenu'), $('tpBtn')); };
   $('tpMenu').addEventListener('click', e => {
     const b = closest(e, 'button'); if (!b) return; closeMenus();
-    if (b.dataset.tp === 'sety') { const y = askY(ui.teleportY || '75'); if (y !== null) { setTeleportY(ui, y); setWsStatus('Y level set to ' + y + '.'); } return; }
+    if (b.dataset.tp === 'sety') { const y = askY(ui.teleportY || '75'); if (y !== null) { saveY(y); setWsStatus('Y level set to ' + y + '.'); } return; }
     if (b.dataset.tp === 'copy') {
       if (!ui.selected) { setWsStatus('Select a column first.'); return; }
-      if (ui.teleportY == null) { const y = askY('75'); if (y === null) return; setTeleportY(ui, y); }
+      if (ui.teleportY == null) { const y = askY('75'); if (y === null) return; saveY(y); }
       const wx = ui.selected.x + project.startX, wz = ui.selected.y + project.startY;
       copyText(`/tp ${wx} ${ui.teleportY} ${wz}`);
     }

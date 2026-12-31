@@ -1,16 +1,17 @@
 import { API_CONFIG, FIREBASE_CONFIG } from '../config';
 import { $, $input } from '../dom';
-import { session } from '../state/session';
+import { accountLabel, ownerKey, session } from '../state/session';
 import { setDisplayName, ui } from '../state/ui-settings';
-import type { CloudAdapter, CloudHost } from '../storage/types';
+import type { AuthUser, CloudAdapter, CloudHost } from '../storage/types';
 import { applyRoleUI, updateAuthOverlay } from '../ui/account';
 import { updateConn } from '../ui/connection';
 import { setWsStatus } from '../ui/status';
 import { currentPresence } from './presence';
+import { flushProfile, startProfileSync, stopProfileSync } from './profile-sync';
 import { refreshWsList, reopenLastWorkspace } from './workspaces';
 
 const host: CloudHost = {
-  identity: () => ({ uid: session.uid, sessionId: session.sessionId, signedIn: !!session.role, login: session.ghLogin }),
+  identity: () => ({ uid: session.uid, sessionId: session.sessionId, signedIn: !!session.role, login: ownerKey() }),
   presence: currentPresence,
   onGitHubCredential({ token, login }) {
     if (token) localStorage.setItem('mcmp_gh_token', token);
@@ -36,16 +37,9 @@ export async function initCloud(): Promise<void> {
   try {
     const cloud = await connect();
     session.cloud = cloud;
-    cloud.auth.onChange(u => {
-      if (u) {
-        session.uid = u.uid;
-        session.role = u.isAnonymous ? 'guest' : 'github';
-        if (session.role === 'github') session.ghLogin = session.ghLogin || localStorage.getItem('mcmp_gh_login') || u.displayName || 'github user';
-      } else {
-        session.role = null; session.uid = 'local';
-      }
-      onAuthChanged();
-    });
+    cloud.auth.onChange(u => { setUser(u); onAuthChanged(); });
+    // A change made just before leaving should not wait for the next visit.
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushProfile(); });
     session.connState = 'ok'; updateConn();
   } catch (e: any) {
     session.cloud = null; session.connState = 'error';
@@ -53,12 +47,39 @@ export async function initCloud(): Promise<void> {
   }
 }
 
+function setUser(u: AuthUser | null): void {
+  session.isAdmin = false;
+  if (!u) { session.role = null; session.provider = null; session.uid = 'local'; return; }
+  session.uid = u.uid;
+  session.role = u.isAnonymous ? 'guest' : 'writer';
+  session.provider = u.isAnonymous ? null : u.provider === 'google.com' ? 'google' : 'github';
+  session.accountName = session.provider === 'google' ? u.displayName || 'Google user' : '';
+  // A Google user must not take on a GitHub login left in this browser.
+  if (session.provider === 'google') session.ghLogin = '';
+  if (session.provider === 'github') session.ghLogin = session.ghLogin || localStorage.getItem('mcmp_gh_login') || u.displayName || 'github user';
+}
+
 /** Reacts to sign-in / sign-out (cloud mode only). */
 async function onAuthChanged() {
   applyRoleUI(); updateAuthOverlay(); updateConn();
-  $('authOverlay').classList.toggle('show', !session.role); // need a choice: GitHub or guest
+  $('authOverlay').classList.toggle('show', !session.role); // need a choice: sign in or guest
+  if (session.role !== 'writer') stopProfileSync(); // the API refuses a guest's profile requests
   if (!session.role) return;
-  if (session.role === 'github' && !ui.displayName) { setDisplayName(ui, session.ghLogin); $input('wsName').value = session.ghLogin; }
+  if (session.role === 'writer') {
+    const { uid } = session;
+    // A name that was only the default for a GitHub account here is not this Google user's.
+    if (session.provider === 'google' && ui.displayName && ui.displayName === localStorage.getItem('mcmp_gh_login')) {
+      setDisplayName(ui, ''); $input('wsName').value = '';
+    }
+    await startProfileSync(uid);
+    if (session.uid !== uid) return; // someone else signed in while the profile loaded
+    if (!ui.displayName) {
+      // The name box holds 20 characters; a Google name can be longer.
+      const name = session.provider === 'google' ? accountLabel().slice(0, 20) : session.ghLogin;
+      setDisplayName(ui, name); $input('wsName').value = name;
+    }
+    applyRoleUI(); // the profile says whether this is an admin
+  }
   await refreshWsList();
   reopenLastWorkspace();
   updateConn();

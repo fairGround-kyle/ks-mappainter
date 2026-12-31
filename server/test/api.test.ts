@@ -182,6 +182,11 @@ describe('profiles', () => {
     expect((await app.call('GET', '/api/profile?uid=alex', { as: SAM })).body.profile.displayName).toBe('Sam 2');
   });
 
+  it('tell only an admin that they are one', async () => {
+    expect((await app.call('GET', '/api/profile', { as: 'google.com:boss' })).body.isAdmin).toBe(true);
+    expect((await app.call('GET', '/api/profile', { as: ALEX })).body.isAdmin).toBe(false);
+  });
+
   it('treat a blank name as not set', async () => {
     for (const displayName of ['', '   ']) {
       expect((await app.call('PUT', '/api/profile', { as: ALEX, body: { ...mine, displayName } })).body.profile).toEqual({ ...mine, displayName: null });

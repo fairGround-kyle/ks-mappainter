@@ -4,6 +4,7 @@ import { userColor } from '../state/identity';
 import { project } from '../state/project-settings';
 import { session } from '../state/session';
 import { saveView, ui } from '../state/ui-settings';
+import { noteView } from '../workspace/profile-sync';
 import { drawPeerBadge } from './peer-badge';
 import { raster } from './raster';
 
@@ -90,12 +91,12 @@ export function render(): void {
   saveViewSoon();
 }
 
-/** Remember zoom + pan + selected column for this workspace, in this browser. */
+/** Remember zoom + pan + selected column for this workspace. */
 let viewSaveTimer: number | undefined;
 function saveViewSoon() {
   if (!session.wsId || !raster.baseIdx) return;
   clearTimeout(viewSaveTimer);
-  viewSaveTimer = window.setTimeout(() => saveView(ui, session.wsId), 500);
+  viewSaveTimer = window.setTimeout(() => { saveView(ui, session.wsId); noteView(session.wsId); }, 500);
 }
 
 /** Skip / done map overlays. */

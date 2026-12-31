@@ -1,8 +1,8 @@
 import type { CloudAdapter, Peers, WorkspaceSummary } from '../storage/types';
 import type { SavedView } from './ui-settings';
 
-/** null = no cloud / not signed in; github = read+write; guest = read-only. */
-export type Role = 'github' | 'guest' | null;
+/** null = no cloud / not signed in; writer = read+write (GitHub or Google); guest = read-only. */
+export type Role = 'writer' | 'guest' | null;
 export type ConnState = 'init' | 'connecting' | 'ok' | 'error';
 
 /** In-memory state of this tab. Nothing here is saved or shared as settings. */
@@ -11,7 +11,14 @@ export const session = {
   cloud: null as CloudAdapter | null,
   connState: 'init' as ConnState,
   role: null as Role,
+  /** How a writer signed in; null for guests and when signed out. */
+  provider: null as 'github' | 'google' | null,
+  /** Empty for Google users. */
   ghLogin: '',
+  /** A Google user's name. */
+  accountName: '',
+  /** `mappainter-api` says this person may delete any workspace. */
+  isAdmin: false,
   uid: 'local-' + Math.random().toString(36).slice(2, 8),
   /** Distinct per tab, so several sessions of one account are separate cursors. */
   sessionId: Math.random().toString(36).slice(2, 10),
@@ -20,7 +27,7 @@ export const session = {
 
   /** '' = unsaved/local working state. */
   wsId: '',
-  /** GitHub login of the workspace creator. */
+  /** `ownerKey()` of the workspace creator, or the API's word for someone else. */
   wsOwner: '',
   wsList: [] as WorkspaceSummary[],
   wsNames: {} as Record<string, string>,
@@ -34,5 +41,12 @@ export const session = {
   imageName: '',
 };
 
-/** Writes are allowed with no cloud (pure local) or as a GitHub user; guests are read-only. */
-export const canWrite = () => !session.cloud || session.role === 'github';
+/** Writes are allowed with no cloud (pure local) or when signed in; guests are read-only. */
+export const canWrite = () => !session.cloud || session.role === 'writer';
+
+/** The signed-in writer's name, for showing to people. */
+export const accountLabel = () => (session.provider === 'google' ? session.accountName : session.ghLogin);
+/** What marks a workspace as this person's own. A Google name is not unique, so it is not used. */
+export const ownerKey = () => (session.provider === 'google' ? 'uid:' + session.uid : session.ghLogin);
+/** The ways to sign in that the backend offers, for messages. */
+export const signInChoices = () => (session.cloud?.auth.signInGoogle ? 'Google or GitHub' : 'GitHub');

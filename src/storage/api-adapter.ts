@@ -1,6 +1,6 @@
 import type { ApiConfig } from '../config';
 import type {
-  CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
+  AuthUser, CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, LoadedProfile, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
 } from './types';
 
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.0/';
@@ -158,10 +158,11 @@ export function createApiClient({ baseUrl, getToken, identity, fetch: send = (..
 
     profile: {
       async load() {
-        const { profile: { tpY, ...rest } } = await call('GET', '/api/profile');
-        return { ...rest, teleportY: tpY === null ? null : String(tpY) } as UserProfile;
+        const { profile: { tpY, ...rest }, isAdmin } = await call('GET', '/api/profile');
+        return { ...rest, teleportY: tpY === null ? null : String(tpY), ...(isAdmin === true && { isAdmin }) } as LoadedProfile;
       },
-      async save({ displayName, teleportY, ...rest }) {
+      async save(profile: UserProfile) {
+        const { displayName, teleportY, isAdmin: _isAdmin, ...rest } = profile as LoadedProfile;
         await call('PUT', '/api/profile', { json: { ...rest, displayName: displayName?.trim() || null, tpY: toHeight(teleportY) } });
       },
     },
@@ -175,10 +176,13 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
     import(/* @vite-ignore */ SDK + 'firebase-auth.js'),
   ]);
   const { getAuth, onAuthStateChanged, signInAnonymously, signOut, signInWithPopup, signInWithRedirect,
-    getRedirectResult, GithubAuthProvider, getAdditionalUserInfo } = authMod;
+    getRedirectResult, GithubAuthProvider, GoogleAuthProvider, getAdditionalUserInfo } = authMod;
   const auth = getAuth(initializeApp(config.firebase));
   /** The login only: the OAuth token is never read, passed on or stored. */
-  const reportLogin = (res: unknown) => { if (res) host.onGitHubCredential({ login: getAdditionalUserInfo(res)?.username }); };
+  const reportLogin = (res: unknown) => {
+    const info = res ? getAdditionalUserInfo(res) : null;
+    if (info && info.providerId !== 'google.com') host.onGitHubCredential({ login: info.username });
+  };
   try { reportLogin(await getRedirectResult(auth)); } catch (e) { console.warn('redirect result', e); }
 
   return {
@@ -190,7 +194,21 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
     // #56 replaces this with @fairground-co/live/presence.
     live: { join() {}, leave() {}, update() {}, peek: async () => [] },
     auth: {
-      onChange(cb) { onAuthStateChanged(auth, cb); },
+      onChange(cb) {
+        let latest = 0;
+        onAuthStateChanged(auth, async (u: any) => {
+          const turn = ++latest;
+          const user: AuthUser | null = u && { uid: u.uid, isAnonymous: u.isAnonymous, displayName: u.displayName };
+          if (user && !user.isAnonymous) {
+            // The provider of this session, which is what the API checks.
+            const token = await u.getIdTokenResult().catch(() => null);
+            user.provider = token?.signInProvider ?? u.providerData[0]?.providerId;
+          }
+          if (turn === latest) cb(user); // a later change may have overtaken this one
+        });
+      },
+      async signInGoogle() { await signInWithPopup(auth, new GoogleAuthProvider()); },
+      signInGoogleRedirect() { return signInWithRedirect(auth, new GoogleAuthProvider()); },
       async signInGitHub() { reportLogin(await signInWithPopup(auth, new GithubAuthProvider())); },
       signInGitHubRedirect() { return signInWithRedirect(auth, new GithubAuthProvider()); },
       signInGuest() { return signInAnonymously(auth); },

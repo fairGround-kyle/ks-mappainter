@@ -64,7 +64,10 @@ export interface SavedView { zoom?: number; panX?: number; panY?: number; sel?: 
 const viewKey = (wsId: string) => 'mcmp_view_' + wsId;
 
 export function saveView(u: UiSettings, wsId: string): void {
-  try { localStorage.setItem(viewKey(wsId), JSON.stringify({ zoom: u.zoom, panX: u.panX, panY: u.panY, sel: u.selected })); } catch { /* storage full or blocked */ }
+  storeView(wsId, { zoom: u.zoom, panX: u.panX, panY: u.panY, sel: u.selected });
+}
+export function storeView(wsId: string, view: SavedView): void {
+  try { localStorage.setItem(viewKey(wsId), JSON.stringify(view)); } catch { /* storage full or blocked */ }
 }
 export function loadView(wsId: string): SavedView | null {
   try { return JSON.parse(localStorage.getItem(viewKey(wsId)) || 'null'); } catch { return null; }
