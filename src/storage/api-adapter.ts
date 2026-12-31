@@ -1,0 +1,200 @@
+import type { ApiConfig } from '../config';
+import type {
+  CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
+} from './types';
+
+const SDK = 'https://www.gstatic.com/firebasejs/10.12.0/';
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** A refusal from `mappainter-api`. */
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string, readonly body: any = {}) { super(message); }
+}
+
+/** A workspace as the API sends it. */
+type ApiWorkspace = Omit<WorkspaceDocument, 'owner' | 'imagePath' | 'updatedAt'>
+  & { id: string; imageId: string | null; imageName: string | null; ownerUid: string | null; revision: number; updatedAt: string };
+
+export interface ApiClientOptions {
+  baseUrl: string;
+  /** The signed-in user's Firebase ID token, or null. */
+  getToken(): Promise<string | null>;
+  /** Who is signed in, to recognise their own workspaces. */
+  identity(): { uid: string; login: string };
+  fetch?: typeof fetch;
+}
+
+export interface ApiClient {
+  store: LiveWorkspaceStore & {
+    /** Fetch a workspace again and hand it to its subscribers. #56 calls this when `workspaceRev` moves. */
+    refresh(id: string): Promise<void>;
+  };
+  images: ImageLibrary;
+  profile: ProfileStore;
+}
+
+/** `<image id>/<file name>`: the id finds the image, the name is for people. */
+const imagePath = (id: string | null, name: string | null) => (id ? `${id}/${name ?? 'image'}` : '');
+function imageIdOf(path: string): string | null {
+  const id = path.split('/')[0];
+  return UUID.test(id) ? id : null;
+}
+
+/** A whole number the API accepts, or null. Never part of what was typed. */
+function toHeight(text: string | null): number | null {
+  const y = /^-?\d+$/.test(text ?? '') ? Number(text) : NaN;
+  return Math.abs(y) <= 10_000 ? y : null;
+}
+
+/** The `/api/*` client. It has no DOM or Firebase in it, so it can be tested alone. */
+export function createApiClient({ baseUrl, getToken, identity, fetch: send = (...args) => fetch(...args) }: ApiClientOptions): ApiClient {
+  async function call(method: string, path: string, { json, blob, revision }: { json?: unknown; blob?: Blob; revision?: number } = {}): Promise<any> {
+    const headers: Record<string, string> = {};
+    const token = await getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (json !== undefined) headers['Content-Type'] = 'application/json';
+    if (revision !== undefined) headers['If-Match'] = `"${revision}"`;
+    const res = await send(baseUrl + path, { method, headers, body: blob ?? (json === undefined ? undefined : JSON.stringify(json)) });
+    const body = res.status === 204 ? {} : await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(res.status, body.error ?? '', body.message ?? `HTTP ${res.status}`, body);
+    return body;
+  }
+
+  /** The revision each open workspace was last seen at; saves are based on it. */
+  const revisions = new Map<string, number>();
+  const subscribers = new Map<string, Set<(doc: StoredWorkspace | null) => void>>();
+  const queues = new Map<string, Promise<unknown>>();
+
+  /** One request at a time per workspace, or this tab's own saves would make each other stale. */
+  function inTurn<T>(id: string, task: () => Promise<T>): Promise<T> {
+    const run = (queues.get(id) ?? Promise.resolve()).then(task, task);
+    queues.set(id, run);
+    const done = () => { if (queues.get(id) === run) queues.delete(id); };
+    run.then(done, done);
+    return run;
+  }
+
+  const workspacePath = (id: string) => `/api/workspaces/${encodeURIComponent(id)}`;
+
+  function toStored(w: ApiWorkspace): StoredWorkspace {
+    const { id: _id, imageId, imageName, ownerUid, revision: _revision, updatedAt, ...shared } = w;
+    const me = identity();
+    // The app compares `owner` with the signed-in login to offer deletion. The API decides by uid.
+    const owner = ownerUid === null ? 'nobody' : ownerUid === me.uid ? me.login : 'another user';
+    return { ...shared, owner, imagePath: imagePath(imageId, imageName), updatedAt: Date.parse(updatedAt) };
+  }
+
+  async function load(id: string): Promise<StoredWorkspace | null> {
+    try {
+      const { workspace } = await call('GET', workspacePath(id));
+      revisions.set(id, workspace.revision);
+      return toStored(workspace);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) throw e;
+      revisions.delete(id);
+      return null;
+    }
+  }
+  const publish = (id: string, doc: StoredWorkspace | null) => subscribers.get(id)?.forEach(cb => cb(doc));
+
+  return {
+    store: {
+      newId: () => crypto.randomUUID(), // also the live document's id, which must be a lowercase UUID
+
+      async list() {
+        const { workspaces } = await call('GET', '/api/workspaces');
+        return workspaces.map((w: ApiWorkspace) => ({ id: w.id, name: w.name, imagePath: imagePath(w.imageId, w.imageName) }));
+      },
+
+      load: id => inTurn(id, () => load(id)),
+
+      save: (id, doc) => inTurn(id, async () => {
+        // The API sets the owner and the time itself.
+        const { owner: _owner, updatedAt: _updatedAt, imagePath: path, ...shared } = doc;
+        const body = { ...shared, imageId: imageIdOf(path) }, revision = revisions.get(id);
+        try {
+          const { workspace } = revision === undefined
+            ? await call('POST', '/api/workspaces', { json: { ...body, id } })
+            : await call('PUT', workspacePath(id), { json: body, revision });
+          revisions.set(id, workspace.revision);
+        } catch (e) {
+          if (!(e instanceof ApiError && e.code === 'stale_revision')) throw e;
+          // Never write over someone else's change: show theirs, and say so.
+          revisions.set(id, e.body.workspace.revision);
+          publish(id, toStored(e.body.workspace));
+          throw new ApiError(e.status, e.code, 'someone else changed this workspace first, so their version is now shown. Make your last change again.', e.body);
+        }
+      }),
+
+      remove: id => inTurn(id, async () => { await call('DELETE', workspacePath(id)); revisions.delete(id); }),
+
+      /** Until #56, `cb` runs again only after `refresh` or a stale save, not on every remote change. */
+      subscribe(id, cb) {
+        let active = true;
+        const listener = (doc: StoredWorkspace | null) => { if (active) cb(doc); };
+        const listeners = subscribers.get(id) ?? new Set();
+        subscribers.set(id, listeners.add(listener));
+        inTurn(id, async () => listener(await load(id))).catch(e => console.error('open workspace', e));
+        return () => {
+          active = false; listeners.delete(listener);
+          if (!listeners.size && subscribers.get(id) === listeners) subscribers.delete(id);
+        };
+      },
+
+      refresh: id => inTurn(id, async () => publish(id, await load(id))),
+    },
+
+    images: {
+      async list() {
+        const { images } = await call('GET', '/api/images');
+        return images.map((i: { id: string; filename: string }): SharedImage => ({ path: imagePath(i.id, i.filename), name: i.filename }));
+      },
+      async upload(blob, fileName) {
+        const { image } = await call('POST', `/api/images?filename=${encodeURIComponent(fileName)}`, { blob });
+        return { path: imagePath(image.id, image.filename), name: image.filename };
+      },
+      url: path => `${baseUrl}/api/images/${encodeURIComponent(path.split('/')[0])}/blob`,
+    },
+
+    profile: {
+      async load() {
+        const { profile: { tpY, ...rest } } = await call('GET', '/api/profile');
+        return { ...rest, teleportY: tpY === null ? null : String(tpY) } as UserProfile;
+      },
+      async save({ displayName, teleportY, ...rest }) {
+        await call('PUT', '/api/profile', { json: { ...rest, displayName: displayName?.trim() || null, tpY: toHeight(teleportY) } });
+      },
+    },
+  };
+}
+
+/** Connect to `mappainter-api`. Firebase is used for sign-in only, and asks GitHub for no scope. */
+export async function connectApi(config: ApiConfig, host: CloudHost): Promise<CloudAdapter> {
+  const [{ initializeApp }, authMod] = await Promise.all([
+    import(/* @vite-ignore */ SDK + 'firebase-app.js'),
+    import(/* @vite-ignore */ SDK + 'firebase-auth.js'),
+  ]);
+  const { getAuth, onAuthStateChanged, signInAnonymously, signOut, signInWithPopup, signInWithRedirect,
+    getRedirectResult, GithubAuthProvider, getAdditionalUserInfo } = authMod;
+  const auth = getAuth(initializeApp(config.firebase));
+  /** The login only: the OAuth token is never read, passed on or stored. */
+  const reportLogin = (res: unknown) => { if (res) host.onGitHubCredential({ login: getAdditionalUserInfo(res)?.username }); };
+  try { reportLogin(await getRedirectResult(auth)); } catch (e) { console.warn('redirect result', e); }
+
+  return {
+    ...createApiClient({
+      baseUrl: config.baseUrl,
+      getToken: async () => (await auth.currentUser?.getIdToken()) ?? null,
+      identity: host.identity,
+    }),
+    // #56 replaces this with @fairground-co/live/presence.
+    live: { join() {}, leave() {}, update() {}, peek: async () => [] },
+    auth: {
+      onChange(cb) { onAuthStateChanged(auth, cb); },
+      async signInGitHub() { reportLogin(await signInWithPopup(auth, new GithubAuthProvider())); },
+      signInGitHubRedirect() { return signInWithRedirect(auth, new GithubAuthProvider()); },
+      signInGuest() { return signInAnonymously(auth); },
+      signOut() { return signOut(auth); },
+    },
+  };
+}

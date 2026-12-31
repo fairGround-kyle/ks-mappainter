@@ -79,6 +79,7 @@ src/          the app, as TypeScript ES modules
   ui/         sidebar, panels, menus
   workspace/  open/save/autosave, image library, cloud connection
 tests/        Vitest unit tests
+server/       mappainter-api (Cloud Run + PostgreSQL), its own npm package — see server/README.md
 dist/         build output — git-ignored; what Pages publishes
 palette.json  the Minecraft map-colour palette — DATA, not code
 firebase/     database.rules.json (RTDB security rules)
@@ -96,6 +97,10 @@ npx tsc --noEmit    type check
 npm test            unit tests
 npm run build       writes dist/
 ```
+
+`server/` has its own `npm ci`, `npx tsc --noEmit`, `npm test` and `npm run build`. It needs a
+`NODE_AUTH_TOKEN` with `read:packages` and a local PostgreSQL 18. Keep `@fairground-co/*` out of the
+root `package.json`: the Pages deploy has no token for them.
 
 `deploy.yml` runs `npm ci`, the tests and the build on every push to `main`, then publishes
 `dist/`. The source `index.html` does not run unbuilt.

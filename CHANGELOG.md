@@ -8,6 +8,19 @@ is a **build number**, not a release: `deploy.yml` computes it from `git rev-lis
 HEAD` at deploy time. It moves on docs commits and cannot express a breaking change.
 Replacing it is #11.
 
+## 2026-12-31 — `mappainter-api` (#55)
+
+The new backend, not deployed yet. The live site still uses Firebase and behaves the same.
+
+- **Added `server/`, a Cloud Run API** on PostgreSQL: workspaces, the image library, per-user
+  profiles and live session tokens. See `server/README.md`.
+- **A stale save is refused** (`409`) instead of overwriting a collaborator's change.
+- **UI settings have their own table**, `user_profiles`, where row-level security keeps each
+  person to their own row.
+- **Images go to a storage bucket**, not to git. Sign-in asks GitHub for no scope and stores no
+  token; connecting to the API also deletes the old `mcmp_gh_token`.
+- **The app can use the API** when the page sets `window.__MCMP_API__`. GitHub Pages does not.
+
 ## 2026-12-31 — Vite build and ES modules (#54)
 
 First step of the #51 migration. The app looks and behaves the same.

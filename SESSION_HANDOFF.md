@@ -22,7 +22,12 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
 
 - **#54 is done in PR #58:** Vite + TypeScript + Vitest, with `index.html` split into modules
   under `src/`. Behaviour is unchanged. The layout and commands are in `AGENTS.md`.
-- The backend is still the `mcmappainter` Firebase project, and images are still committed to
+- **#55 adds `server/` (`mappainter-api`) and `src/storage/api-adapter.ts`.** Nothing is
+  deployed. The app uses the API only when the page sets `window.__MCMP_API__`
+  (`src/config.ts`), which GitHub Pages does not. Commands and endpoints: `server/README.md`.
+- `server/` is its own package because it needs the private registry. Keep `@fairground-co/*`
+  out of the root `package.json` until #57: the Pages deploy has no token for it.
+- The live backend is still the `mcmappainter` Firebase project, and images are still committed to
   `images/`.
 - Still deployed at https://fairground-kyle.github.io/ks-mappainter/. Pages now publishes the
   built `dist/`.
@@ -32,10 +37,13 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
 ## What comes next
 
 - **#53** — provision the `fairground-labs` sandbox. No longer waits on #52.
-- **#55** — `mappainter-api`. Implement `WorkspaceStore` from `src/storage/types.ts`.
-- **#56** — live presence. Implement `LivePresence` from the same file. The current adapter
+- **#56** — live presence. Implement `LivePresence` from `src/storage/types.ts`; the API adapter's
+  is empty. On the server, pass `onWorkspaceUpdated` to `createApp` in `server/src/main.ts` to raise
+  `workspaceRev/{id}`; in the app, call the adapter's `store.refresh(id)` when it moves. Until then
+  an open tab sees a collaborator's change only after its own save is refused. The Firebase adapter
   also leaves the old presence listener running after "Make a copy…"; replacing it fixes that.
-- **#57** — migrate the data and images, cut over, retire the old project.
+- **#57** — migrate the data and images, cut over, retire the old project. Old `ws_…` ids need new
+  UUIDs, and a migrated workspace with no `owner_uid` can be deleted only by an `ADMIN_UIDS` user.
 - **#48** — the README still describes a token flow the app does not have.
 
 `src/workspace/cloud.ts` is the one place that picks a backend. Shared settings

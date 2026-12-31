@@ -1,0 +1,90 @@
+# The Cloud Run service `mappainter-api` in fairground-labs. Not deployed yet: #53 creates the
+# resources it names and #57 deploys it, putting an image digest in place of `api:GIT_SHA` and the
+# commit in COMMIT_SHA, then running `gcloud run services replace`. Nothing here is secret: the
+# service signs in to the database and the bucket as its own service account.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: mappainter-api
+  labels:
+    cloud.googleapis.com/location: us-west1
+  annotations:
+    # Firebase Hosting (fg-labs-mappainter) calls the service over its public URL.
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: '0'
+        # 3 connections per instance (src/main.ts), and two revisions overlap in a rollout:
+        # 2 x 2 x 3 = 12 of the database's 20. The rest are for migrations and backups.
+        autoscaling.knative.dev/maxScale: '2'
+        run.googleapis.com/startup-cpu-boost: 'true'
+        run.googleapis.com/network-interfaces: '[{"network":"fg-db","subnetwork":"fg-db"}]'
+        run.googleapis.com/vpc-access-egress: private-ranges-only
+        run.googleapis.com/container-dependencies: '{"api":["alloydb-auth-proxy"]}'
+    spec:
+      serviceAccountName: mappainter-api@fairground-labs.iam.gserviceaccount.com
+      # An image is held in memory while it is sent: 20 x 10 MiB fits.
+      containerConcurrency: 20
+      timeoutSeconds: 60
+      containers:
+        - name: api
+          image: us-west1-docker.pkg.dev/fairground-labs/mappainter/api:GIT_SHA
+          ports:
+            - name: http1
+              containerPort: 8080
+          env:
+            - name: GOOGLE_CLOUD_PROJECT
+              value: fairground-labs
+            - name: ASSETS_BUCKET
+              value: fg-labs-mappainter-assets
+            - name: COMMIT_SHA
+              value: GIT_SHA
+            # The IAM database user, with `@` as %40. The proxy adds the sign-in token and TLS.
+            - name: DATABASE_URL
+              value: postgres://mappainter-api%40fairground-labs.iam@127.0.0.1:5432/mappainter?sslmode=disable
+          resources:
+            limits:
+              cpu: '1'
+              memory: 512Mi
+          # Not /api/health: a new revision has to start while the database is still closed for an
+          # upgrade, and /api/health answers 503 until `migrate reopen`.
+          startupProbe:
+            httpGet:
+              path: /api/version
+              port: 8080
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
+        - name: alloydb-auth-proxy
+          image: gcr.io/alloydb-connectors/alloydb-auth-proxy:1.19.0
+          args:
+            - projects/fairground-db/locations/us-west1/clusters/fg-shared/instances/fg-shared-primary
+            - --psc
+            - --auto-iam-authn
+            - --port=5432
+            - --health-check
+            - --http-address=0.0.0.0
+            - --http-port=9090
+          resources:
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          startupProbe:
+            httpGet:
+              path: /startup
+              port: 9090
+            periodSeconds: 1
+            timeoutSeconds: 1
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /liveness
+              port: 9090
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+  traffic:
+    - latestRevision: true
+      percent: 100

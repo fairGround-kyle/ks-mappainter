@@ -1,0 +1,112 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { reopen, upgrade } from '@fairground-co/db-kit/migrate';
+import { assertLocalDatabaseUrl } from '@fairground-co/db-kit/testing';
+import pg from 'pg';
+import { createApp, type AppOptions } from '../src/app.ts';
+import type { AuthService } from '../src/auth.ts';
+import { createMemoryBlobStore } from '../src/blobs.ts';
+import { releaseConfig } from '../src/db/release.ts';
+
+const SERVER_URL = process.env.DATABASE_URL ?? 'postgres:///postgres?host=/var/run/postgresql';
+
+function databaseUrl(name: string): string {
+  assertLocalDatabaseUrl(SERVER_URL);
+  return SERVER_URL.replace(/^(postgres(?:ql)?:\/\/[^/]*\/)[^?]*/, `$1${name}`);
+}
+
+async function withClient<T>(connection: pg.ClientConfig, fn: (client: pg.Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client(connection);
+  await client.connect();
+  try { return await fn(client); } finally { await client.end(); }
+}
+
+/** An empty scratch database with the roles and grants that ops db/add-app.sh gives a real one. */
+export async function createScratchDatabase() {
+  const name = `mp_t_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+  const [migrator, api, ro, pipeline] = ['migrator', 'api', 'ro', 'pipeline'].map((r) => `${name}_${r}`);
+  await withClient({ connectionString: databaseUrl('postgres') }, async (c) => {
+    for (const role of [migrator, api, ro, pipeline]) await c.query(`CREATE ROLE ${role} NOLOGIN NOBYPASSRLS`);
+    await c.query(`CREATE DATABASE ${name} OWNER ${migrator}`);
+  });
+  const connectionString = databaseUrl(name);
+  await withClient({ connectionString }, (c) => c.query(`
+    REVOKE ALL ON DATABASE ${name} FROM PUBLIC;
+    GRANT CONNECT, TEMPORARY ON DATABASE ${name} TO ${api}, ${ro}, ${pipeline};
+    ALTER SCHEMA public OWNER TO ${migrator};
+    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+    GRANT USAGE ON SCHEMA public TO ${api}, ${ro}, ${pipeline};
+    ALTER DEFAULT PRIVILEGES FOR ROLE ${migrator} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${api}, ${pipeline};
+    ALTER DEFAULT PRIVILEGES FOR ROLE ${migrator} IN SCHEMA public GRANT SELECT ON TABLES TO ${ro};
+  `));
+  const admin = new pg.Pool({ connectionString, max: 2 });
+  const apiPool = new pg.Pool({ connectionString, max: 3, options: `-c role=${api}` });
+  return {
+    api: api!, admin, apiPool,
+    asMigrator: <T>(fn: (client: pg.Client) => Promise<T>) => withClient({ connectionString, options: `-c role=${migrator}` }, fn),
+    async drop() {
+      await Promise.all([admin.end(), apiPool.end()]);
+      await withClient({ connectionString: databaseUrl('postgres') }, async (c) => {
+        await c.query(`DROP DATABASE ${name}`);
+        for (const role of [migrator, api, ro, pipeline]) await c.query(`DROP ROLE ${role}`);
+      });
+    },
+  };
+}
+export type ScratchDatabase = Awaited<ReturnType<typeof createScratchDatabase>>;
+
+export async function createMigratedDatabase(): Promise<ScratchDatabase> {
+  const db = await createScratchDatabase();
+  try {
+    await db.asMigrator(async (c) => { await upgrade(c, releaseConfig); await reopen(c, releaseConfig); });
+  } catch (error) {
+    await db.drop();
+    throw error;
+  }
+  return db;
+}
+
+/** Tokens are `<provider>:<uid>`. */
+export const fakeAuth: AuthService = {
+  async verifyIdToken(token) {
+    if (token === 'outage') throw Object.assign(new Error('Error fetching public keys for Google certs: '), { code: 'auth/argument-error' });
+    const [provider, uid, tenant] = token.split(':');
+    if (!uid) throw Object.assign(new Error('Decoding Firebase ID token failed'), { code: 'auth/argument-error' });
+    return { uid, firebase: { sign_in_provider: provider!, tenant } };
+  },
+  createCustomToken: async (uid, claims) => JSON.stringify({ uid, claims }),
+};
+
+export interface Response<T = any> { status: number; headers: Headers; body: T }
+
+export async function startApp(options: Partial<AppOptions> & Pick<AppOptions, 'pool'>) {
+  const blobs = createMemoryBlobStore();
+  const errors: unknown[] = [];
+  const server: Server = createServer(createApp({ auth: fakeAuth, blobs, onError: (e) => errors.push(e), ...options }));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    base, blobs, errors,
+    async call(method: string, path: string, { as, body, headers }: { as?: string | undefined; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> {
+      const res = await fetch(base + path, {
+        method,
+        headers: { ...(as && { Authorization: `Bearer ${as}` }), ...headers },
+        ...(body !== undefined && { body: Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body) }),
+      });
+      const bytes = Buffer.from(await res.arrayBuffer());
+      const isJson = res.headers.get('content-type')?.startsWith('application/json');
+      return { status: res.status, headers: res.headers, body: isJson ? JSON.parse(bytes.toString()) : bytes };
+    },
+    close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }),
+  };
+}
+
+export const ALEX = 'github.com:alex', SAM = 'google.com:sam', GUEST = 'anonymous:guest1';
+
+export const project = {
+  name: 'Sunset', imageId: null, mapsW: 12, mapsH: 6, fit: 'cover', algo: 'ordered', startX: -26176, startY: 6208, colSize: 1.15,
+  prefs: { 1: { order: ['Slime Block', 'Grass Block'], excl: ['Grass Block'] } }, done: ['0,0', '1,0'], skip: ['2,3'],
+};
+
+/** A real 1×1 PNG. */
+export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
