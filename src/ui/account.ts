@@ -7,7 +7,9 @@ import { renderColorGrid } from './profile';
 
 export function canDeleteCurrent(): boolean {
   const { cloud, role, wsOwner, ghLogin, isAdmin } = session;
-  return !cloud || (role === 'writer' && (wsOwner === '' || ownerKey() === wsOwner || isAdmin || ghLogin.toLowerCase() === ADMIN_LOGIN));
+  // Only the Firebase backend (no profile store) knows its admin by GitHub login.
+  return !cloud || (role === 'writer' && (wsOwner === '' || ownerKey() === wsOwner || isAdmin
+    || (!cloud.profile && ghLogin.toLowerCase() === ADMIN_LOGIN)));
 }
 
 /** Enable/disable workspace controls per role. */

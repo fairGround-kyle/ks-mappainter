@@ -1,9 +1,9 @@
 /*
  * Keeps one signed-in person's profile in step with a ProfileStore. No DOM, so it can be tested alone.
- * `PUT` replaces the whole profile, so a save re-reads it and lays only this browser's changes over
- * it: a change made in another browser or tab is not undone. Unsent changes survive a reload.
+ * Only what changed is sent, so a change made in another browser or tab is not undone. Unsent changes
+ * survive a reload; tabs share where they wait, so each touches only its own entries there.
  */
-import type { LoadedProfile, ProfileStore, UserProfile } from '../storage/types';
+import type { LoadedProfile, ProfilePatch, ProfileStore, UserProfile } from '../storage/types';
 
 /** `displayName`, `cursorColor`, `teleportY`, `view:<workspace id>` or `bookmark:<workspace id>`. */
 export type Edits = Record<string, unknown>;
@@ -33,29 +33,47 @@ export function applyEdits<T extends UserProfile>(profile: T, edits: Edits): T {
 const canonical = (value: unknown) => JSON.stringify(value ?? null, (_key, v) =>
   v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
 
+/** The edits as the store takes them. */
+export function toPatch(edits: Edits): ProfilePatch {
+  const patch: any = {};
+  for (const [key, value] of Object.entries(edits)) {
+    const entry = mapKey(key);
+    if (entry) (patch[entry.map] ??= {})[entry.id] = value;
+    else patch[key] = value;
+  }
+  return patch;
+}
+
 export interface ProfileSyncOptions {
   store: ProfileStore;
-  /** Where unsent changes wait. It must differ per person. */
-  storageKey: string;
+  /** Whose profile this is. Nothing is sent once someone else is signed in. */
+  uid: string;
   /** Quiet time before a save, so typing, panning and zooming send one request, not hundreds. */
   delay?: number;
   onError?: (error: unknown) => void;
 }
 
-export function createProfileSync({ store, storageKey, delay = 2000, onError = console.warn }: ProfileSyncOptions) {
-  let edits: Edits = {};
-  try { edits = JSON.parse(localStorage.getItem(storageKey) || '{}') ?? {}; } catch { /* unreadable */ }
+export function createProfileSync({ store, uid, delay = 2000, onError = console.warn }: ProfileSyncOptions) {
+  const storageKey = 'mcmp_profile_pending_' + uid;
+  const waiting = (): Edits => {
+    try { return JSON.parse(localStorage.getItem(storageKey) || '{}') ?? {}; } catch { return {}; }
+  };
+  /** Change the stored edits as they are now: another tab may have added its own. */
+  function persist(change: (stored: Edits) => void) {
+    const stored = waiting();
+    change(stored);
+    try {
+      if (Object.keys(stored).length) localStorage.setItem(storageKey, JSON.stringify(stored));
+      else localStorage.removeItem(storageKey);
+    } catch { /* storage full or blocked */ }
+  }
+
+  const edits = waiting();
   let known: LoadedProfile | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let queue: Promise<void> = Promise.resolve();
 
-  function persist() {
-    try {
-      if (Object.keys(edits).length) localStorage.setItem(storageKey, JSON.stringify(edits));
-      else localStorage.removeItem(storageKey);
-    } catch { /* storage full or blocked */ }
-  }
   function schedule() {
     clearTimeout(timer);
     timer = setTimeout(flush, delay);
@@ -64,12 +82,12 @@ export function createProfileSync({ store, storageKey, delay = 2000, onError = c
     if (stopped || !Object.keys(edits).length) return;
     const sending = { ...edits };
     try {
-      const server = await store.load();
-      if (stopped) return; // someone else may be signed in by now
-      await store.save(applyEdits(server, sending));
+      const saved = await store.patch(toPatch(sending), uid);
       for (const key in sending) if (edits[key] === sending[key]) delete edits[key];
-      persist();
-      known = applyEdits(server, { ...sending, ...edits });
+      persist(stored => {
+        for (const key in sending) if (key in stored && canonical(stored[key]) === canonical(sending[key])) delete stored[key];
+      });
+      known = applyEdits({ ...saved, ...(known?.isAdmin && { isAdmin: true }) }, edits);
     } catch (error) {
       onError(error); // the changes wait for the next one
     }
@@ -81,11 +99,14 @@ export function createProfileSync({ store, storageKey, delay = 2000, onError = c
   }
 
   return {
-    /** The stored profile, with this browser's unsent changes over it. */
-    async load(): Promise<LoadedProfile> {
-      known = applyEdits(await store.load(), edits);
+    /** The stored profile with unsent changes over it, and whether nothing was ever stored. */
+    async load(): Promise<{ profile: LoadedProfile; untouched: boolean }> {
+      const stored = await store.load(uid);
+      const untouched = stored.displayName === null && stored.cursorColor === null && stored.teleportY === null
+        && !Object.keys(stored.bookmarks).length && !Object.keys(stored.views).length;
+      known = applyEdits(stored, edits);
       if (Object.keys(edits).length) schedule();
-      return known;
+      return { profile: known, untouched };
     },
     /** Note a change. Writing what is already there does nothing. */
     edit(key: string, value: unknown): void {
@@ -96,7 +117,8 @@ export function createProfileSync({ store, storageKey, delay = 2000, onError = c
       if ((known || key in edits) && canonical(current) === canonical(value)) return;
       edits[key] = value;
       if (known) known = applyEdits(known, { [key]: value });
-      persist(); schedule();
+      persist(stored => { stored[key] = value; });
+      schedule();
     },
     /** The workspace's bookmark, or undefined until the profile has loaded. */
     bookmark: (id: string) => (known ? known.bookmarks[id] ?? null : undefined),

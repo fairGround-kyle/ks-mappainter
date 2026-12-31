@@ -24,7 +24,7 @@ function setUserColor(hex: string, auto: boolean) {
   $input('wsColor').value = hex;
   renderColorGrid(); updateBmBtn(); scheduleRender(); session.cloud?.live.update();
 }
-function pickUnusedColor() {
+export function pickUnusedColor() {
   const used = peerColors();
   return PRESENCE_COLORS.find(c => !used.has(c.toLowerCase())) || PRESENCE_COLORS[Math.floor(Math.random() * PRESENCE_COLORS.length)];
 }

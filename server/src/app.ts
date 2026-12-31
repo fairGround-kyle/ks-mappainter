@@ -9,7 +9,7 @@ import { etag, HttpError, ifMatchRevision, readBody, readJson, type Reply } from
 import { inspectImage, MAX_IMAGE_BYTES, safeFilename } from './image-file.ts';
 import { createLiveSession, isLiveDocument, LIVE_APP } from './live.ts';
 import { createStore, type Refused, type Workspace } from './store.ts';
-import { createWorkspaceBody, isUuid, parse, profileBody, updateWorkspaceBody, type Profile } from './validate.ts';
+import { createWorkspaceBody, isUuid, parse, profileBody, profilePatchBody, updateWorkspaceBody, type Profile } from './validate.ts';
 
 export interface AppOptions {
   /** Its connections must act as `<db>_api`. */
@@ -162,6 +162,11 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), commit = '
     ['PUT', /^\/api\/profile$/, async ({ req, user }) => {
       const { uid } = requireWriter(user);
       return { status: 200, body: { profile: await store.putProfile(uid, parse(profileBody, await readJson(req))) } };
+    }],
+
+    ['PATCH', /^\/api\/profile$/, async ({ req, user }) => {
+      const { uid } = requireWriter(user);
+      return { status: 200, body: { profile: await store.patchProfile(uid, parse(profilePatchBody, await readJson(req))) } };
     }],
 
     ['POST', /^\/api\/live\/([^/]+)\/([^/]+)\/session$/, async ({ user, params: [kind, id] }) => {

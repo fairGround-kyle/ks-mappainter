@@ -22,6 +22,7 @@ vi.mock('../src/dom', () => ({
 
 const firebase = vi.hoisted(() => ({
   listener: null as null | ((u: any) => unknown),
+  user: null as any,
   popups: [] as string[], redirects: [] as string[], scopes: [] as unknown[],
 }));
 vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js', () => ({ initializeApp: () => ({}) }));
@@ -30,7 +31,7 @@ vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js', () => {
   class GithubAuthProvider { id = 'github.com'; addScope(s: string) { firebase.scopes.push(s); } }
   return {
     GoogleAuthProvider, GithubAuthProvider,
-    getAuth: () => ({ currentUser: { getIdToken: async () => 'token' } }),
+    getAuth: () => ({ get currentUser() { return firebase.user; } }),
     onAuthStateChanged: (_a: unknown, cb: (u: any) => unknown) => { firebase.listener = cb; },
     signInWithPopup: async (_a: unknown, p: any) => { firebase.popups.push(p.id); return { p }; },
     signInWithRedirect: async (_a: unknown, p: any) => { firebase.redirects.push(p.id); },
@@ -42,14 +43,24 @@ vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js', () => {
 
 const api = vi.hoisted(() => ({
   isAdmin: false,
-  profile: { displayName: 'Stored Sam', cursorColor: '#51cf66', tpY: 90, bookmarks: {}, views: { w1: { zoom: 12, panX: -1, panY: -2, sel: null } } } as any,
+  /** Profiles by uid. */
+  profiles: {} as Record<string, any>,
+  workspace: null as any,
   requests: [] as string[],
+  blank: () => ({ displayName: null, cursorColor: null, tpY: null, bookmarks: {}, views: {} }) as any,
 }));
 const fakeFetch = async (path: string, init: any) => {
-  api.requests.push(`${init.method} ${path}`);
+  const uid = firebase.user?.uid;
+  api.requests.push(`${init.method} ${path} ${uid}`);
   if (path === '/api/workspaces') return Response.json({ workspaces: [] });
-  if (init.method === 'PUT') { api.profile = JSON.parse(init.body); return Response.json({ profile: api.profile }); }
-  return Response.json({ profile: api.profile, isAdmin: api.isAdmin });
+  if (path.startsWith('/api/workspaces/')) return Response.json({ workspace: api.workspace });
+  const profile = api.profiles[uid] ??= api.blank();
+  if (init.method === 'PATCH') {
+    const { bookmarks, views, ...fields } = JSON.parse(init.body);
+    Object.assign(profile, fields);
+    for (const [map, changes] of Object.entries({ bookmarks, views })) Object.assign(profile[map], changes);
+  }
+  return Response.json({ profile: structuredClone(profile), isAdmin: api.isAdmin });
 };
 
 const storage = new MemoryStorage();
@@ -65,14 +76,17 @@ const { session, ownerKey } = await import('../src/state/session');
 const { ui } = await import('../src/state/ui-settings');
 const { canDeleteCurrent, initAccount, updateAuthOverlay } = await import('../src/ui/account');
 const { flushProfile, noteProfile } = await import('../src/workspace/profile-sync');
+const { openWorkspace } = await import('../src/workspace/workspaces');
 const { currentPresence } = await import('../src/workspace/presence');
 
 const firebaseUser = (provider: string | null, uid = 'sam', name: string | null = 'Sam <Smith>') => ({
   uid, displayName: name, isAnonymous: !provider, providerData: provider ? [{ providerId: provider }] : [],
   getIdTokenResult: async () => ({ signInProvider: provider }),
+  getIdToken: async () => 'token',
 });
 async function signInAs(user: ReturnType<typeof firebaseUser> | null) {
   api.requests.length = 0;
+  firebase.user = user;
   await firebase.listener!(user);
   await new Promise(r => setTimeout(r, 0));
 }
@@ -80,6 +94,10 @@ async function signInAs(user: ReturnType<typeof firebaseUser> | null) {
 beforeAll(async () => {
   storage.setItem('mcmp_gh_login', 'old-github-login');
   storage.setItem('mcmp_username', 'old-github-login');
+  api.profiles.sam = {
+    displayName: 'Stored Sam', cursorColor: '#51cf66', tpY: 90, bookmarks: {},
+    views: { w1: { zoom: 12, panX: -1, panY: -2, sel: null } },
+  };
   await initCloud();
   initAccount();
 });
@@ -116,13 +134,16 @@ describe('sign-in against mappainter-api', () => {
 
     noteProfile('teleportY', '64');
     await flushProfile();
-    expect(api.profile).toMatchObject({ tpY: 64, displayName: 'Stored Sam' });
-    expect(api.profile).not.toHaveProperty('isAdmin');
+    expect(api.profiles.sam).toMatchObject({ tpY: 64, displayName: 'Stored Sam' });
+    expect(api.profiles.sam).not.toHaveProperty('isAdmin');
   });
 
   it('lets the owner or an ADMIN_UIDS user delete', async () => {
     const can = (wsOwner: string) => { session.wsOwner = wsOwner; return canDeleteCurrent(); };
     expect([can('uid:sam'), can('nobody'), can('another user')]).toEqual([true, false, false]);
+    session.ghLogin = 'fairground-co'; // the Firebase backend's admin login means nothing to the API
+    expect(can('nobody')).toBe(false);
+    session.ghLogin = '';
     for (const provider of ['google.com', 'github.com']) {
       api.isAdmin = true;
       await signInAs(null);
@@ -134,12 +155,69 @@ describe('sign-in against mappainter-api', () => {
     expect(can('nobody')).toBe(false);
   });
 
-  it('gives a new account the values only this browser has', async () => {
-    api.profile = { displayName: null, cursorColor: null, tpY: null, bookmarks: {}, views: {} };
+  it("does not carry one account's settings into the next", async () => {
+    await signInAs(firebaseUser('google.com', 'sam'));
+    expect(ui).toMatchObject({ displayName: 'Stored Sam', teleportY: '64' });
     await signInAs(null);
-    await signInAs(firebaseUser('google.com', 'new'));
+    await signInAs(firebaseUser('google.com', 'new', 'Nia'));
     await flushProfile();
-    expect(api.profile).toMatchObject({ displayName: 'Stored Sam', cursorColor: '#51cf66', tpY: 64 });
+    expect(api.profiles.new).toEqual(api.blank()); // nothing of Sam's was uploaded
+    expect(ui).toMatchObject({ displayName: 'Nia', teleportY: null, bookmark: null });
+    expect(ui.cursorColor).not.toBe('#51cf66');
+    expect(storage.getItem('mcmp_view_w1')).toBeNull();
+    expect(storage.getItem('mcmp_local_uid')).toBe('new');
+  });
+
+  it('keeps a cleared setting cleared', async () => {
+    noteProfile('teleportY', '7');
+    await flushProfile();
+    storage.setItem('mcmp_tpY', '7');
+    storage.setItem('mcmp_view_gone', '{"zoom":3}');
+    api.profiles.new.tpY = null; // cleared in another browser
+    await signInAs(firebaseUser('google.com', 'new', 'Nia'));
+    await flushProfile();
+    expect([ui.teleportY, storage.getItem('mcmp_tpY'), storage.getItem('mcmp_view_gone')]).toEqual([null, null, null]);
+    expect(api.profiles.new.tpY).toBeNull();
+  });
+
+  it("carries this browser's settings to the first account ever to sign in", async () => {
+    await signInAs(null);
+    storage.removeItem('mcmp_local_uid');
+    ui.teleportY = '33'; ui.displayName = 'Before';
+    storage.setItem('mcmp_view_w2', '{"zoom":5,"panX":0,"panY":0,"sel":null}');
+    await signInAs(firebaseUser('google.com', 'first'));
+    await flushProfile();
+    expect(api.profiles.first).toMatchObject({ displayName: 'Before', tpY: 33, views: { w2: { zoom: 5 } } });
+  });
+
+  it('drops a waiting save as soon as the user changes', async () => {
+    noteProfile('displayName', 'Unsent');
+    api.requests.length = 0;
+    const next = firebaseUser('google.com', 'sam');
+    firebase.user = next;
+    const arriving = firebase.listener!(next); // the provider is still being looked up
+    await flushProfile();
+    expect(api.requests).toEqual([]);
+    await arriving;
+    await new Promise(r => setTimeout(r, 0));
+    expect(api.profiles.sam.displayName).toBe('Stored Sam');
+    expect(api.profiles.first.displayName).toBe('Before');
+  });
+
+  it('learns that an open workspace is its own on signing in', async () => {
+    api.workspace = {
+      id: 'w9', name: 'Mine', imageId: null, imageName: null, ownerUid: 'sam', revision: 1, updatedAt: '2026-12-31T00:00:00Z',
+      mapsW: 1, mapsH: 1, fit: 'contain', algo: 'fs', startX: 0, startY: 0, colSize: 1, prefs: {}, done: [], skip: [],
+    };
+    await signInAs(firebaseUser(null, 'guest'));
+    await openWorkspace('w9');
+    await new Promise(r => setTimeout(r, 0));
+    expect(session.wsOwner).toBe('another user');
+    await signInAs(firebaseUser('google.com', 'sam'));
+    await new Promise(r => setTimeout(r, 0));
+    expect(session.wsOwner).toBe('uid:sam');
+    expect(canDeleteCurrent()).toBe(true);
+    session.wsId = '';
   });
 
   it('offers Google with no extra scope, and redirects when the popup is blocked', async () => {

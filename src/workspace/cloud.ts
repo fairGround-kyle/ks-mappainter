@@ -13,6 +13,8 @@ import { refreshWsList, reopenLastWorkspace } from './workspaces';
 const host: CloudHost = {
   identity: () => ({ uid: session.uid, sessionId: session.sessionId, signedIn: !!session.role, login: ownerKey() }),
   presence: currentPresence,
+  // A save still waiting belongs to the last person; drop it before anything else happens.
+  onUserChanging(uid) { if (uid !== session.uid) stopProfileSync(); },
   onGitHubCredential({ token, login }) {
     if (token) localStorage.setItem('mcmp_gh_token', token);
     if (login) { session.ghLogin = login; localStorage.setItem('mcmp_gh_login', login); }
@@ -48,6 +50,7 @@ export async function initCloud(): Promise<void> {
 }
 
 function setUser(u: AuthUser | null): void {
+  if (u?.uid !== session.uid) stopProfileSync();
   session.isAdmin = false;
   if (!u) { session.role = null; session.provider = null; session.uid = 'local'; return; }
   session.uid = u.uid;
@@ -79,6 +82,9 @@ async function onAuthChanged() {
       setDisplayName(ui, name); $input('wsName').value = name;
     }
     applyRoleUI(); // the profile says whether this is an admin
+    // A workspace opened before signing in does not yet know that it is this person's.
+    const { cloud, wsId } = session;
+    if (cloud?.profile && wsId) await cloud.store.refresh?.(wsId).catch(e => console.warn('refresh workspace', e));
   }
   await refreshWsList();
   reopenLastWorkspace();

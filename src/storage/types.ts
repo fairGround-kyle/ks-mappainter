@@ -34,6 +34,8 @@ export interface WorkspaceStore {
   remove(id: string): Promise<void>;
 }
 export interface LiveWorkspaceStore extends WorkspaceStore {
+  /** Fetch again and hand it to subscribers, for stores that do not watch for changes. */
+  refresh?(id: string): Promise<void>;
   /** Calls back with the current document, then again on every change. */
   subscribe(id: string, cb: (doc: StoredWorkspace | null) => void): Unsubscribe;
 }
@@ -58,10 +60,17 @@ export interface UserProfile {
 }
 /** `isAdmin`: the caller may delete any workspace. It is read-only, and never saved. */
 export type LoadedProfile = UserProfile & { isAdmin?: boolean };
-/** Always the signed-in person's own profile. `save` replaces all of it. */
+/** Only what changed. In `bookmarks` and `views`, null removes that workspace's entry. */
+export type ProfilePatch = Partial<Pick<UserProfile, 'displayName' | 'cursorColor' | 'teleportY'>>
+  & { bookmarks?: Record<string, Column | null>; views?: Record<string, SavedView | null> };
+/**
+ * Always the signed-in person's own profile. `save` replaces all of it; `patch` changes what it
+ * names. With a `uid`, a call is refused unless that person is still signed in.
+ */
 export interface ProfileStore {
-  load(): Promise<LoadedProfile>;
-  save(profile: UserProfile): Promise<void>;
+  load(uid?: string): Promise<LoadedProfile>;
+  save(profile: UserProfile, uid?: string): Promise<void>;
+  patch(patch: ProfilePatch, uid?: string): Promise<LoadedProfile>;
 }
 
 /** What one browser session broadcasts about its user. */
@@ -114,4 +123,6 @@ export interface CloudHost {
   identity(): { uid: string; sessionId: string; signedIn: boolean; login: string };
   presence(): Presence;
   onGitHubCredential(cred: { token?: string; login?: string }): void;
+  /** The signed-in user is changing; called at once, before anything is looked up about them. */
+  onUserChanging?(uid: string | null): void;
 }

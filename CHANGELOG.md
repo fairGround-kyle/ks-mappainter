@@ -16,6 +16,7 @@ Applies only where the app uses `mappainter-api`; the live site is unchanged.
   GitHub login left in the browser.
 - **Your settings follow you:** display name, cursor colour, teleport height, bookmarks (now kept per
   workspace) and each workspace's view are loaded at sign-in and saved a moment after they change.
+  Signing in as someone else does not carry the last account's settings over.
 - **Admins (`ADMIN_UIDS`) can use the Delete button.** `GET /api/profile` now returns `isAdmin`.
 
 ## 2026-12-31 — `mappainter-api` (#55)

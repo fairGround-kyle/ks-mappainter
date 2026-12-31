@@ -32,6 +32,12 @@ export const updateWorkspaceBody = project.extend({ revision: int32.positive().o
 
 const column = z.strictObject({ x: int32, y: int32 });
 const workspaceKey = z.string().regex(/^[\w-]{1,64}$/);
+const view = z.strictObject({
+  zoom: z.number().positive().max(1000).optional(),
+  panX: z.number().optional(),
+  panY: z.number().optional(),
+  sel: column.nullable().optional(),
+});
 
 /** The whole profile: a PUT replaces all of it. */
 export const profileBody = z.strictObject({
@@ -40,14 +46,20 @@ export const profileBody = z.strictObject({
   cursorColor: z.string().toLowerCase().regex(/^#[0-9a-f]{6}$/).nullable(),
   tpY: z.int().min(-10_000).max(10_000).nullable(),
   bookmarks: entries(workspaceKey, column),
-  views: entries(workspaceKey, z.strictObject({
-    zoom: z.number().positive().max(1000).optional(),
-    panX: z.number().optional(),
-    panY: z.number().optional(),
-    sel: column.nullable().optional(),
-  })),
+  views: entries(workspaceKey, view),
 });
 export type Profile = z.infer<typeof profileBody>;
+
+const { displayName, cursorColor, tpY } = profileBody.shape;
+/** Only what changed. In `bookmarks` and `views`, null removes that workspace's entry. */
+export const profilePatchBody = z.strictObject({
+  displayName: displayName.optional(),
+  cursorColor: cursorColor.optional(),
+  tpY: tpY.optional(),
+  bookmarks: entries(workspaceKey, column.nullable()).optional(),
+  views: entries(workspaceKey, view.nullable()).optional(),
+});
+export type ProfilePatch = z.infer<typeof profilePatchBody>;
 
 export function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
   const result = schema.safeParse(value);

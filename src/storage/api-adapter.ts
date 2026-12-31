@@ -1,6 +1,6 @@
 import type { ApiConfig } from '../config';
 import type {
-  AuthUser, CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, LoadedProfile, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
+  AuthUser, CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, LoadedProfile, ProfilePatch, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
 } from './types';
 
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.0/';
@@ -21,6 +21,8 @@ export interface ApiClientOptions {
   getToken(): Promise<string | null>;
   /** Who is signed in, to recognise their own workspaces. */
   identity(): { uid: string; login: string };
+  /** The uid `getToken` would answer for now. */
+  currentUid?(): string | undefined;
   fetch?: typeof fetch;
 }
 
@@ -47,10 +49,16 @@ function toHeight(text: string | null): number | null {
 }
 
 /** The `/api/*` client. It has no DOM or Firebase in it, so it can be tested alone. */
-export function createApiClient({ baseUrl, getToken, identity, fetch: send = (...args) => fetch(...args) }: ApiClientOptions): ApiClient {
-  async function call(method: string, path: string, { json, blob, revision }: { json?: unknown; blob?: Blob; revision?: number } = {}): Promise<any> {
+export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch: send = (...args) => fetch(...args) }: ApiClientOptions): ApiClient {
+  /** With `uid`, the request is for that person only, and is not sent once someone else is signed in. */
+  async function call(method: string, path: string, { json, blob, revision, uid }: { json?: unknown; blob?: Blob; revision?: number; uid?: string | undefined } = {}): Promise<any> {
+    const stillThem = () => {
+      if (uid !== undefined && currentUid && currentUid() !== uid) throw new Error('The signed-in user changed.');
+    };
+    stillThem();
     const headers: Record<string, string> = {};
     const token = await getToken();
+    stillThem();
     if (token) headers.Authorization = `Bearer ${token}`;
     if (json !== undefined) headers['Content-Type'] = 'application/json';
     if (revision !== undefined) headers['If-Match'] = `"${revision}"`;
@@ -157,16 +165,26 @@ export function createApiClient({ baseUrl, getToken, identity, fetch: send = (..
     },
 
     profile: {
-      async load() {
-        const { profile: { tpY, ...rest }, isAdmin } = await call('GET', '/api/profile');
-        return { ...rest, teleportY: tpY === null ? null : String(tpY), ...(isAdmin === true && { isAdmin }) } as LoadedProfile;
-      },
-      async save(profile: UserProfile) {
+      async load(uid) { return fromApi(await call('GET', '/api/profile', { uid })); },
+      async save(profile: UserProfile, uid?: string) {
         const { displayName, teleportY, isAdmin: _isAdmin, ...rest } = profile as LoadedProfile;
-        await call('PUT', '/api/profile', { json: { ...rest, displayName: displayName?.trim() || null, tpY: toHeight(teleportY) } });
+        await call('PUT', '/api/profile', { uid, json: { ...rest, displayName: toName(displayName), tpY: toHeight(teleportY) } });
+      },
+      async patch({ displayName, teleportY, ...rest }: ProfilePatch, uid?: string) {
+        const json = {
+          ...rest,
+          ...(displayName !== undefined && { displayName: toName(displayName) }),
+          ...(teleportY !== undefined && { tpY: toHeight(teleportY) }),
+        };
+        return fromApi(await call('PATCH', '/api/profile', { uid, json }));
       },
     },
   };
+}
+
+const toName = (name: string | null) => name?.trim() || null;
+function fromApi({ profile: { tpY, ...rest }, isAdmin }: any): LoadedProfile {
+  return { ...rest, teleportY: tpY === null ? null : String(tpY), ...(isAdmin === true && { isAdmin }) };
 }
 
 /** Connect to `mappainter-api`. Firebase is used for sign-in only, and asks GitHub for no scope. */
@@ -190,6 +208,7 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
       baseUrl: config.baseUrl,
       getToken: async () => (await auth.currentUser?.getIdToken()) ?? null,
       identity: host.identity,
+      currentUid: () => auth.currentUser?.uid,
     }),
     // #56 replaces this with @fairground-co/live/presence.
     live: { join() {}, leave() {}, update() {}, peek: async () => [] },
@@ -198,6 +217,7 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
         let latest = 0;
         onAuthStateChanged(auth, async (u: any) => {
           const turn = ++latest;
+          host.onUserChanging?.(u?.uid ?? null);
           const user: AuthUser | null = u && { uid: u.uid, isAnonymous: u.isAnonymous, displayName: u.displayName };
           if (user && !user.isAnonymous) {
             // The provider of this session, which is what the API checks.

@@ -5,39 +5,67 @@
 import { $input } from '../dom';
 import { createProfileSync, type ProfileSync } from '../state/profile-sync';
 import { session } from '../state/session';
-import { loadView, setCursorColor, setDisplayName, setTeleportY, storeView, ui, type Column } from '../state/ui-settings';
+import {
+  applySavedView, clearTeleportY, clearViews, loadView, setCursorColor, setDisplayName, setTeleportY, storeView, ui, viewIds,
+  type Column,
+} from '../state/ui-settings';
 import type { LoadedProfile } from '../storage/types';
+import { renderColumn } from '../ui/column-list';
 import { updateBmBtn } from '../ui/column-menus';
-import { renderColorGrid } from '../ui/profile';
+import { pickUnusedColor, renderColorGrid } from '../ui/profile';
 import { setWsStatus } from '../ui/status';
+import { fitToScreen, setZoom } from '../viewport/navigation';
 import { scheduleRender } from '../viewport/render';
 
 let sync: ProfileSync | null = null;
+/** Another account's view is still on screen; it must not be saved as this one's. */
+let holdViews = false;
 
 const COLOR = /^#[0-9a-f]{6}$/i;
+/** Whose settings this browser's `localStorage` holds. */
+const OWNER_KEY = 'mcmp_local_uid';
+/** Set while this browser's settings from before any sign-in still wait to be carried over. */
+const MIGRATE_KEY = 'mcmp_local_migrate';
 
-/** Show the stored profile here, and keep it as this browser's fallback. */
-function apply(p: LoadedProfile) {
-  if (p.displayName) { setDisplayName(ui, p.displayName); $input('wsName').value = p.displayName; }
-  if (p.cursorColor && p.cursorColor !== ui.cursorColor) {
-    setCursorColor(ui, p.cursorColor, false); $input('wsColor').value = p.cursorColor;
-  }
-  if (p.teleportY !== null) setTeleportY(ui, p.teleportY);
-  for (const [id, view] of Object.entries(p.views)) storeView(id, view);
-  ui.bookmark = p.bookmarks[session.wsId] ?? ui.bookmark;
-  updateBmBtn(); renderColorGrid(); scheduleRender(); session.cloud?.live.update();
+function refresh() {
+  $input('wsName').value = ui.displayName; $input('wsColor').value = ui.cursorColor;
+  updateBmBtn(); renderColorGrid(); renderColumn(); scheduleRender(); session.cloud?.live.update();
 }
 
-/** Send what only this browser has, so a first sign-in carries it to the others. */
-function seed(s: ProfileSync, p: LoadedProfile) {
-  if (!p.displayName && ui.displayName) s.edit('displayName', ui.displayName);
-  if (!p.cursorColor && COLOR.test(ui.cursorColor)) s.edit('cursorColor', ui.cursorColor);
-  if (p.teleportY === null && ui.teleportY !== null) s.edit('teleportY', ui.teleportY);
+/** Put back the defaults, so that nothing of the last account carries over to the next. */
+function clearLocal() {
+  setDisplayName(ui, ''); setCursorColor(ui, pickUnusedColor(), true); clearTeleportY(ui); clearViews();
+  ui.bookmark = null; ui.selected = null;
+  refresh();
+}
+
+/** Show the stored profile here. It is the truth: what it lacks is cleared. */
+function apply(p: LoadedProfile, switched: boolean) {
+  setDisplayName(ui, p.displayName ?? '');
+  if (p.cursorColor && p.cursorColor !== ui.cursorColor) setCursorColor(ui, p.cursorColor, false);
+  if (p.teleportY === null) clearTeleportY(ui); else setTeleportY(ui, p.teleportY);
+  clearViews();
+  for (const [id, view] of Object.entries(p.views)) storeView(id, view);
   const id = session.wsId;
-  if (!id) return;
-  const view = loadView(id);
-  if (!p.views[id] && view) s.edit('view:' + id, view);
-  if (!p.bookmarks[id] && ui.bookmark) s.edit('bookmark:' + id, ui.bookmark);
+  if (id) {
+    ui.bookmark = p.bookmarks[id] ?? null;
+    if (switched) { // the workspace on screen still shows the last account's view
+      if (p.views[id]) { applySavedView(ui, p.views[id]); setZoom(ui.zoom); } else fitToScreen();
+    }
+  }
+  refresh();
+}
+
+/** Carry what only this browser has to a profile that has never been written. */
+function migrate(s: ProfileSync) {
+  if (ui.displayName && ui.displayName !== 'github user') s.edit('displayName', ui.displayName);
+  if (COLOR.test(ui.cursorColor)) s.edit('cursorColor', ui.cursorColor);
+  if (ui.teleportY !== null) s.edit('teleportY', ui.teleportY);
+  for (const id of viewIds()) {
+    const view = loadView(id);
+    if (view) s.edit('view:' + id, view);
+  }
+  if (session.wsId && ui.bookmark) s.edit('bookmark:' + session.wsId, ui.bookmark);
 }
 
 /** Load the profile of the person who just signed in. */
@@ -45,19 +73,28 @@ export async function startProfileSync(uid: string): Promise<void> {
   stopProfileSync();
   const store = session.cloud?.profile;
   if (!store) return;
+  const last = localStorage.getItem(OWNER_KEY), switched = last !== null && last !== uid;
+  if (last === null) localStorage.setItem(MIGRATE_KEY, uid); // kept in case this load fails
+  else if (switched) localStorage.removeItem(MIGRATE_KEY);
+  localStorage.setItem(OWNER_KEY, uid);
+  if (switched) clearLocal();
+  holdViews = switched;
   const s = sync = createProfileSync({
-    store, storageKey: 'mcmp_profile_pending_' + uid,
+    store, uid,
     onError: e => { console.warn('profile sync', e); setWsStatus('Your settings are saved in this browser only for now.'); },
   });
   try {
-    const profile = await s.load();
+    const { profile, untouched } = await s.load();
     if (sync !== s) return; // signed out meanwhile
     session.isAdmin = !!profile.isAdmin;
-    apply(profile); seed(s, profile);
+    const first = localStorage.getItem(MIGRATE_KEY) === uid;
+    localStorage.removeItem(MIGRATE_KEY);
+    if (first && untouched) migrate(s); else apply(profile, switched);
   } catch (e) {
-    console.warn('load profile', e); // the next change tries again
-    setWsStatus('Could not load your saved settings.');
+    console.warn('load profile', e);
+    if (sync === s) setWsStatus('Could not load your saved settings.');
   }
+  if (sync === s) holdViews = false;
 }
 
 /** Drop the sync without sending: its owner is no longer signed in. */
@@ -68,6 +105,7 @@ export function noteProfile(field: 'displayName' | 'cursorColor' | 'teleportY', 
   sync?.edit(field, value);
 }
 export function noteView(wsId: string): void {
+  if (holdViews) return;
   sync?.edit('view:' + wsId, { zoom: ui.zoom, panX: ui.panX, panY: ui.panY, sel: ui.selected });
 }
 export function noteBookmark(wsId: string, column: Column | null): void {

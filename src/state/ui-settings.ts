@@ -59,9 +59,23 @@ export function setTeleportY(u: UiSettings, y: string): void {
   u.teleportY = y; localStorage.setItem(TPY_KEY, y);
 }
 
+export function clearTeleportY(u: UiSettings): void {
+  u.teleportY = null; localStorage.removeItem(TPY_KEY);
+}
+
 /* ---- per-workspace view memory: zoom + pan + selected column ---- */
 export interface SavedView { zoom?: number; panX?: number; panY?: number; sel?: Column | null }
-const viewKey = (wsId: string) => 'mcmp_view_' + wsId;
+const VIEW_PREFIX = 'mcmp_view_';
+const viewKey = (wsId: string) => VIEW_PREFIX + wsId;
+
+/** The workspaces this browser remembers a view of. */
+export function viewIds(): string[] {
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!);
+  return keys.filter(k => k.startsWith(VIEW_PREFIX)).map(k => k.slice(VIEW_PREFIX.length));
+}
+export function clearViews(): void {
+  for (const id of viewIds()) localStorage.removeItem(viewKey(id));
+}
 
 export function saveView(u: UiSettings, wsId: string): void {
   storeView(wsId, { zoom: u.zoom, panX: u.panX, panY: u.panY, sel: u.selected });
