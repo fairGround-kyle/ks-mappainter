@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { ServerRelease } from '@fairground-co/db-kit';
 import type { ReleaseConfig } from '@fairground-co/db-kit/migrate';
@@ -14,11 +15,14 @@ export const serverRelease: ServerRelease = {
   releases: steps.map((s) => s.release),
 };
 
-/** The folder is `drizzle/` in the source tree and `dist/drizzle/` in the image. */
-export const releaseConfig = (migrationsFolder = fileURLToPath(new URL('./drizzle', import.meta.url))): ReleaseConfig => ({
+/** `dist/drizzle/` beside the bundled command, else `server/drizzle/` when run from this source file. */
+const bundled = fileURLToPath(new URL('./drizzle', import.meta.url));
+const migrationsFolder = existsSync(bundled) ? bundled : fileURLToPath(new URL('../../drizzle', import.meta.url));
+
+export const releaseConfig: ReleaseConfig = {
   product: serverRelease.product,
   migrationsFolder,
   releases: steps,
   // No `backup` hook yet: the first install needs none, and db-kit refuses any later upgrade
   // without one. The release that adds a second migration must add it.
-});
+};

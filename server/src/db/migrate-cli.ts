@@ -15,7 +15,7 @@ try {
     runMigrate: async (client) => {
       const { rows } = await client.query<{ database: string }>('SELECT current_database() AS database');
       await client.query(`SET ROLE ${pg.escapeIdentifier(`${rows[0]!.database}_migrator`)}`);
-      console.log(JSON.stringify(await executeReleaseCommand(client, releaseConfig(), parsed)));
+      console.log(JSON.stringify(await executeReleaseCommand(client, releaseConfig, parsed)));
     },
   });
 } catch (error) {

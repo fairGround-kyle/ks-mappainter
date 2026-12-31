@@ -2,9 +2,9 @@ import { releaseStatus } from '@fairground-co/db-kit';
 import { upgrade, reopen, verify } from '@fairground-co/db-kit/migrate';
 import { createRlsHarness } from '@fairground-co/db-kit/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { serverRelease } from '../src/db/release.ts';
+import { releaseConfig as config, serverRelease } from '../src/db/release.ts';
 import { createStore } from '../src/store.ts';
-import { config, createMigratedDatabase, createScratchDatabase, startApp, type ScratchDatabase } from './support.ts';
+import { createMigratedDatabase, createScratchDatabase, startApp, type ScratchDatabase } from './support.ts';
 
 describe('migrations', () => {
   it('install on an empty PostgreSQL 18 database, which stays closed to the API until reopen', async () => {

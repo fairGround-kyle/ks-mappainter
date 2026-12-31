@@ -42,6 +42,9 @@ export async function readJson(req: IncomingMessage, maxBytes = 1024 * 1024): Pr
   }
 }
 
+/** The largest PostgreSQL `integer`, the type of the revision column. */
+const MAX_REVISION = 2_147_483_647;
+
 export const etag = (revision: number) => `"${revision}"`;
 
 /** The revision in `If-Match`. A proxy that compresses may have made the tag weak. */
@@ -49,6 +52,6 @@ export function ifMatchRevision(req: IncomingMessage): number | undefined {
   const header = req.headers['if-match'];
   if (header === undefined) return undefined;
   const match = /^(?:W\/)?"([1-9]\d{0,9})"$/.exec(header.trim());
-  if (!match) throw new HttpError(400, 'invalid_if_match', 'If-Match must be one revision, such as "3".');
+  if (!match || Number(match[1]) > MAX_REVISION) throw new HttpError(400, 'invalid_if_match', 'If-Match must be one revision, such as "3".');
   return Number(match[1]);
 }

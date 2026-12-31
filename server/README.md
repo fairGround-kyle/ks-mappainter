@@ -33,6 +33,11 @@ Errors are `{ "error": "<code>", "message": "…" }`.
 Google or GitHub can write. Everyone else, with or without a token, can only read workspaces and
 images; a live session needs a token, and a guest's is read-only. A token that is not valid gets 401.
 
+**Same origin only.** The API sends no CORS headers, and the app loads images with
+`crossOrigin="anonymous"` to read their pixels. So serve `/api/**` from the page's own origin and set
+`baseUrl: ''` in `window.__MCMP_API__`: a Firebase Hosting rewrite in production, or a Vite dev proxy
+(`server.proxy`) locally.
+
 ## Schema
 
 `src/db/schema.ts`; run `npm run db:generate` after a change and add the migration to a new release

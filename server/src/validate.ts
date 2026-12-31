@@ -3,14 +3,16 @@ import { HttpError } from './http.ts';
 
 const uuid = z.string().regex(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, 'must be a lowercase UUID');
 const int32 = z.int32();
-const blocks = z.array(z.string().min(1).max(100)).max(200);
+/** PostgreSQL cannot store a NUL character, nor half a surrogate pair in JSON. */
+const text = z.string().refine((s) => !s.includes('\0') && s.isWellFormed(), 'has a character that cannot be stored');
+const blocks = z.array(text.min(1).max(100)).max(200);
 const mapKeys = z.array(z.string().regex(/^\d{1,2},\d{1,2}$/)).max(32 * 32);
 const entries = <T extends z.ZodType>(key: z.ZodType<string, string>, value: T) =>
   z.record(key, value).refine((r) => Object.keys(r).length <= 500, 'has more than 500 entries');
 
 /** Strict, so a client that sends UI settings with a workspace is told, not silently obeyed. */
 const project = z.strictObject({
-  name: z.string().trim().min(1).max(200),
+  name: text.trim().min(1).max(200),
   imageId: uuid.nullable(),
   mapsW: z.int().min(1).max(32),
   mapsH: z.int().min(1).max(32),
@@ -26,14 +28,15 @@ const project = z.strictObject({
 export type ProjectInput = z.infer<typeof project>;
 
 export const createWorkspaceBody = project.extend({ id: uuid.optional() });
-export const updateWorkspaceBody = project.extend({ revision: z.int().positive().optional() });
+export const updateWorkspaceBody = project.extend({ revision: int32.positive().optional() });
 
 const column = z.strictObject({ x: int32, y: int32 });
 const workspaceKey = z.string().regex(/^[\w-]{1,64}$/);
 
 /** The whole profile: a PUT replaces all of it. */
 export const profileBody = z.strictObject({
-  displayName: z.string().trim().min(1).max(80).nullable(),
+  /** Blank means not set. */
+  displayName: text.trim().max(80).transform((s) => s || null).nullable(),
   cursorColor: z.string().toLowerCase().regex(/^#[0-9a-f]{6}$/).nullable(),
   tpY: z.int().min(-10_000).max(10_000).nullable(),
   bookmarks: entries(workspaceKey, column),

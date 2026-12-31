@@ -26,7 +26,10 @@ export const FIREBASE_CONFIG: FirebaseConfig | null = {
 };
 
 export interface ApiConfig {
-  /** Where `/api/*` is: '' for the page's own origin. */
+  /**
+   * '' in a browser: `/api/**` must be on the page's own origin, through a Hosting rewrite or a Vite
+   * dev proxy. The API sends no CORS headers, and the canvas can only read images it may load.
+   */
   baseUrl: string;
   /** The `fairground-labs` web config, used for sign-in only. */
   firebase: FirebaseConfig;

@@ -46,4 +46,6 @@ it('keeps a profile for its own user', async () => {
   await alex.profile.save(mine);
   expect(await alex.profile.load()).toEqual(mine);
   expect((await sam.profile.load()).displayName).toBeNull();
+  await alex.profile.save({ ...mine, displayName: '', teleportY: '80abc' }); // what a cleared name looks like in the app
+  expect(await alex.profile.load()).toEqual({ ...mine, displayName: null, teleportY: null });
 });

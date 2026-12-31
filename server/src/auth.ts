@@ -23,6 +23,12 @@ const WRITERS = new Set(['google.com', 'github.com']);
 /** Codes that blame the token. Anything else is a fault of ours, not a sign-out. */
 const BAD_TOKEN = new Set(['auth/argument-error', 'auth/id-token-expired', 'auth/id-token-revoked', 'auth/invalid-id-token', 'auth/user-disabled']);
 
+/**
+ * How the SDK's message starts when it could not download Google's signing keys. It uses the code of
+ * a forged token for that too. Match only the start: later on, a message can quote the token itself.
+ */
+const KEYS_UNAVAILABLE = /^Error (?:fetching public keys|while making requests?:|fetching Json Web Keys:)/;
+
 /** Null without a token. A token that is not valid is refused, never treated as a guest. */
 export async function authenticate(auth: AuthService, authorization: string | undefined): Promise<User | null> {
   if (!authorization) return null;
@@ -34,8 +40,7 @@ export async function authenticate(auth: AuthService, authorization: string | un
     decoded = await auth.verifyIdToken(token);
   } catch (error) {
     const { code, message } = error as { code?: string; message?: string };
-    // The SDK reports a failed download of Google's keys with the same code as a forged token.
-    if (code && BAD_TOKEN.has(code) && !/fetching public keys/i.test(message ?? '')) throw refuse(error);
+    if (code && BAD_TOKEN.has(code) && !KEYS_UNAVAILABLE.test(message ?? '')) throw refuse(error);
     throw new HttpError(503, 'auth_unavailable', 'Sign-in cannot be checked now. Try again later.', {}, { cause: error });
   }
   // A user of an Identity Platform tenant is not one of the project's own.

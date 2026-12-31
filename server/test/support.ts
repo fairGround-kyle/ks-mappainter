@@ -1,6 +1,5 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { reopen, upgrade } from '@fairground-co/db-kit/migrate';
 import { assertLocalDatabaseUrl } from '@fairground-co/db-kit/testing';
 import pg from 'pg';
@@ -15,8 +14,6 @@ function databaseUrl(name: string): string {
   assertLocalDatabaseUrl(SERVER_URL);
   return SERVER_URL.replace(/^(postgres(?:ql)?:\/\/[^/]*\/)[^?]*/, `$1${name}`);
 }
-
-export const config = releaseConfig(fileURLToPath(new URL('../drizzle', import.meta.url)));
 
 async function withClient<T>(connection: pg.ClientConfig, fn: (client: pg.Client) => Promise<T>): Promise<T> {
   const client = new pg.Client(connection);
@@ -61,7 +58,7 @@ export type ScratchDatabase = Awaited<ReturnType<typeof createScratchDatabase>>;
 export async function createMigratedDatabase(): Promise<ScratchDatabase> {
   const db = await createScratchDatabase();
   try {
-    await db.asMigrator(async (c) => { await upgrade(c, config); await reopen(c, config); });
+    await db.asMigrator(async (c) => { await upgrade(c, releaseConfig); await reopen(c, releaseConfig); });
   } catch (error) {
     await db.drop();
     throw error;
@@ -72,7 +69,7 @@ export async function createMigratedDatabase(): Promise<ScratchDatabase> {
 /** Tokens are `<provider>:<uid>`. */
 export const fakeAuth: AuthService = {
   async verifyIdToken(token) {
-    if (token === 'outage') throw Object.assign(new Error('Error fetching public keys for Google certs'), { code: 'auth/argument-error' });
+    if (token === 'outage') throw Object.assign(new Error('Error fetching public keys for Google certs: '), { code: 'auth/argument-error' });
     const [provider, uid, tenant] = token.split(':');
     if (!uid) throw Object.assign(new Error('Decoding Firebase ID token failed'), { code: 'auth/argument-error' });
     return { uid, firebase: { sign_in_provider: provider!, tenant } };

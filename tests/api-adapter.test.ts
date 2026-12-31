@@ -117,6 +117,15 @@ it('converts the teleport height of a profile', async () => {
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ displayName: 'Alex', cursorColor: null, tpY: -12, bookmarks: {}, views: {} });
 });
 
+it.each([
+  ['', '80', null, 80], ['   ', '-64', null, -64], [' Alex ', null, 'Alex', null],
+  [null, '80abc', null, null], [null, '80.9', null, null], [null, '', null, null], [null, '10001', null, null], [null, '-10000', null, -10000],
+])('saves the name %j and height %j as %j and %j', async (displayName, teleportY, savedName, savedY) => {
+  const fetch = vi.fn(async (_url: any, _init?: any) => new Response('{}'));
+  await connect({ fetch }).profile.save({ displayName, teleportY, cursorColor: null, bookmarks: {}, views: {} });
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ displayName: savedName, tpY: savedY });
+});
+
 it('sends no Authorization header when signed out', async () => {
   await connect({ getToken: async () => null }).images.list();
   expect(api.requests[0].headers).toEqual({});

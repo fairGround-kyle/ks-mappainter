@@ -52,6 +52,12 @@ describe('workspaces', () => {
     expect((await put(id, null)).status).toBe(428);
     expect((await app.call('PUT', `/api/workspaces/${id}`, { as: ALEX, body: project, headers: { 'If-Match': '*' } })).status).toBe(400);
     expect((await put(id, 1, { ...project, revision: 2 })).status).toBe(400);
+    for (const tooLarge of [2_147_483_648, 3_000_000_000]) { // does not fit the integer column
+      expect((await put(id, tooLarge)).status).toBe(400);
+      expect((await put(id, null, { ...project, revision: tooLarge })).status).toBe(422);
+      expect((await app.call('DELETE', `/api/workspaces/${id}`, { as: ALEX, headers: { 'If-Match': `"${tooLarge}"` } })).status).toBe(400);
+    }
+    expect((await put(id, 2_147_483_647)).status).toBe(409);
     expect((await app.call('PUT', `/api/workspaces/${id}`, { as: ALEX, body: project, headers: { 'If-Match': 'W/"1"' } })).status).toBe(200);
     expect((await put(randomUUID(), 1)).status).toBe(404);
   });
@@ -71,6 +77,21 @@ describe('workspaces', () => {
     expect(await put(id, 1, { ...project, imageId: randomUUID() })).toMatchObject({ status: 422, body: { error: 'missing_reference' } });
     expect((await app.call('POST', '/api/workspaces', { as: ALEX, body: { ...project, id: 'ws_abc1234' } })).status).toBe(422);
     expect((await app.call('PUT', `/api/workspaces/${id}`, { as: ALEX, body: Buffer.from('{') })).status).toBe(400);
+  });
+
+  it('refuses characters PostgreSQL cannot store', async () => {
+    const { id } = await create();
+    for (const bad of ['a\0b', 'a\ud800b']) {
+      for (const over of [{ name: bad }, { prefs: { 1: { order: [bad] } } }, { prefs: { 1: { excl: [bad] } } }, { prefs: { [bad]: {} } }, { done: [bad] }]) {
+        expect((await put(id, 1, { ...project, ...over })).status, JSON.stringify(over)).toBe(422);
+      }
+      const profile = { displayName: null, cursorColor: null, tpY: null, bookmarks: {}, views: {} };
+      for (const over of [{ displayName: bad }, { bookmarks: { [bad]: { x: 0, y: 0 } } }, { views: { [bad]: {} } }]) {
+        expect((await app.call('PUT', '/api/profile', { as: ALEX, body: { ...profile, ...over } })).status, JSON.stringify(over)).toBe(422);
+      }
+    }
+    expect((await app.call('POST', '/api/images?filename=a%00b.png', { as: ALEX, body: PNG })).body.image.filename).toBe('a_b.png');
+    expect(app.errors).toEqual([]);
   });
 
   it('are deleted only by the owner or an admin', async () => {
@@ -159,6 +180,12 @@ describe('profiles', () => {
     expect((await app.call('GET', '/api/profile/alex', { as: SAM })).status).toBe(404);
     expect((await app.call('GET', '/api/profile', { as: ALEX })).body.profile).toEqual(mine);
     expect((await app.call('GET', '/api/profile?uid=alex', { as: SAM })).body.profile.displayName).toBe('Sam 2');
+  });
+
+  it('treat a blank name as not set', async () => {
+    for (const displayName of ['', '   ']) {
+      expect((await app.call('PUT', '/api/profile', { as: ALEX, body: { ...mine, displayName } })).body.profile).toEqual({ ...mine, displayName: null });
+    }
   });
 
   it('do not change when a collaborator saves the workspace', async () => {

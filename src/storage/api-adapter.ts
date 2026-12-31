@@ -40,6 +40,12 @@ function imageIdOf(path: string): string | null {
   return UUID.test(id) ? id : null;
 }
 
+/** A whole number the API accepts, or null. Never part of what was typed. */
+function toHeight(text: string | null): number | null {
+  const y = /^-?\d+$/.test(text ?? '') ? Number(text) : NaN;
+  return Math.abs(y) <= 10_000 ? y : null;
+}
+
 /** The `/api/*` client. It has no DOM or Firebase in it, so it can be tested alone. */
 export function createApiClient({ baseUrl, getToken, identity, fetch: send = (...args) => fetch(...args) }: ApiClientOptions): ApiClient {
   async function call(method: string, path: string, { json, blob, revision }: { json?: unknown; blob?: Blob; revision?: number } = {}): Promise<any> {
@@ -155,9 +161,8 @@ export function createApiClient({ baseUrl, getToken, identity, fetch: send = (..
         const { profile: { tpY, ...rest } } = await call('GET', '/api/profile');
         return { ...rest, teleportY: tpY === null ? null : String(tpY) } as UserProfile;
       },
-      async save({ teleportY, ...rest }) {
-        const y = parseInt(teleportY ?? '', 10);
-        await call('PUT', '/api/profile', { json: { ...rest, tpY: isNaN(y) ? null : y } });
+      async save({ displayName, teleportY, ...rest }) {
+        await call('PUT', '/api/profile', { json: { ...rest, displayName: displayName?.trim() || null, tpY: toHeight(teleportY) } });
       },
     },
   };
