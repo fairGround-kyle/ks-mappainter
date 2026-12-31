@@ -53,8 +53,10 @@ describe('the fg-labs-mappainter database rules', () => {
     const { '.read': read, '.write': write } = rules.workspaceRev.$workspaceId;
     expect(write).toBe(false);
     // The same checks as reading that document's presence, with the document named by the path.
+    const uuid = '$workspaceId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)';
+    expect(read).toContain(uuid);
     expect(read).toBe(rules.presence[LIVE_APP].$docId['.read']
       .replace('auth.token.lv.d === $docId', `auth.token.lv.d === '${LIVE_KIND}_' + $workspaceId`)
-      .replace(/ && \$docId\.matches\(.*?\$\/\)/, ''));
+      .replace(/\$docId\.matches\(.*?\$\/\)/, () => uuid));
   });
 });

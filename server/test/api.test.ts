@@ -1,19 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryBlobStore } from '../src/blobs.ts';
+import { publishWorkspaceRevision, removeWorkspaceRevision, type RevisionDatabase } from '../src/live.ts';
 import { ADMIN, ALEX, createMigratedDatabase, GUEST, PNG, project, SAM, startApp, STRANGER, type ScratchDatabase } from './support.ts';
 
 let db: ScratchDatabase;
 let app: Awaited<ReturnType<typeof startApp>>;
+const onWorkspaceCreated = vi.fn<(id: string, revision: number) => Promise<void>>();
 const onWorkspaceUpdated = vi.fn<(id: string, revision: number) => Promise<void>>();
 const onWorkspaceDeleted = vi.fn<(id: string) => Promise<void>>();
 
 beforeAll(async () => {
   db = await createMigratedDatabase();
-  app = await startApp({ pool: db.apiPool, onWorkspaceUpdated, onWorkspaceDeleted, adminUids: new Set(['boss']) });
+  app = await startApp({ pool: db.apiPool, onWorkspaceCreated, onWorkspaceUpdated, onWorkspaceDeleted, adminUids: new Set(['boss']) });
 });
 afterAll(async () => { await app?.close(); await db?.drop(); });
 beforeEach(() => {
+  onWorkspaceCreated.mockReset().mockResolvedValue();
   onWorkspaceUpdated.mockReset().mockResolvedValue();
   onWorkspaceDeleted.mockReset().mockResolvedValue();
   app.errors.length = 0;
@@ -83,6 +86,61 @@ describe('workspaces', () => {
     expect(onWorkspaceDeleted.mock.calls).toEqual([[id]]);
     expect(app.errors).toHaveLength(1);
     expect((await app.call('GET', `/api/workspaces/${id}`)).status).toBe(404);
+  });
+
+  it('reports a create, and keeps it when the hook fails', async () => {
+    onWorkspaceCreated.mockRejectedValueOnce(new Error('RTDB is down'));
+    const made = await app.call('POST', '/api/workspaces', { as: ALEX, body: project });
+    expect(made.status).toBe(201);
+    expect(onWorkspaceCreated.mock.calls).toEqual([[made.body.workspace.id, 1]]);
+    expect(app.errors).toHaveLength(1);
+  });
+
+  it('still announces a workspace made again after its delete hook failed', async () => {
+    let stored: number | null = null;
+    const database: RevisionDatabase = {
+      ref: () => ({
+        transaction: async (update) => { stored = update(stored); },
+        remove: async () => { throw new Error('RTDB is down'); },
+      }),
+    };
+    const publish = (id: string, revision: number) => publishWorkspaceRevision(database, id, revision);
+    onWorkspaceCreated.mockImplementation(publish);
+    onWorkspaceUpdated.mockImplementation(publish);
+    onWorkspaceDeleted.mockImplementation((id) => removeWorkspaceRevision(database, id));
+    const { id } = await create();
+    await put(id, 1);
+    await put(id, 2);
+    expect(stored).toBe(3);
+    expect((await app.call('DELETE', `/api/workspaces/${id}`, { as: ALEX })).status).toBe(204);
+    await create(ALEX, { ...project, id });
+    expect(stored).toBe(4);
+    await put(id, 1);
+    expect(stored).toBe(5);
+  });
+
+  it('runs the hooks of one workspace in order', async () => {
+    const { id } = await create();
+    const events: string[] = [];
+    let finishUpdate!: () => void;
+    onWorkspaceUpdated.mockImplementationOnce(async () => {
+      events.push('update started');
+      await new Promise<void>((resolve) => { finishUpdate = resolve; });
+      events.push('update finished');
+    });
+    onWorkspaceDeleted.mockImplementationOnce(async () => { events.push('delete'); });
+    const updating = put(id, 1);
+    await vi.waitFor(() => expect(events).toEqual(['update started']));
+    const deleting = app.call('DELETE', `/api/workspaces/${id}`, { as: ALEX });
+    await vi.waitFor(async () => expect((await app.call('GET', `/api/workspaces/${id}`)).status).toBe(404));
+    await new Promise((resolve) => setTimeout(resolve, 50)); // room for a hook that did not wait
+    expect(events).toEqual(['update started']);
+    const other = await create(); // another workspace does not wait
+    expect((await put(other.id, 1)).status).toBe(200);
+    finishUpdate();
+    expect((await updating).status).toBe(200);
+    expect((await deleting).status).toBe(204);
+    expect(events).toEqual(['update started', 'update finished', 'delete']);
   });
 
   it('refuses UI settings, bad values and an image that does not exist', async () => {
@@ -391,6 +449,18 @@ describe('the editor allowlist', () => {
   });
 
   describe('ending live sessions', () => {
+    it('gives up on a database that does not answer, and keeps the removal', async () => {
+      const hung = await startApp({ pool: db.apiPool, revocationDb: { ref: () => ({ transaction: () => new Promise(() => {}) }) } });
+      try {
+        await editor('PUT', 'pat@example.com', { role: 'editor' }, ADMIN, hung);
+        await hung.call('GET', '/api/me', { as: 'google.com:pat' });
+        expect(await editor('DELETE', 'pat@example.com', undefined, ADMIN, hung)).toMatchObject({ status: 200, body: { liveSessions: 'until_expiry' } });
+        expect(hung.errors).toHaveLength(1);
+      } finally {
+        await hung.close();
+      }
+    }, 10_000);
+
     const revoked: { path: string; stillListed: number }[] = [];
     let failing = false;
     let live: Awaited<ReturnType<typeof startApp>>;

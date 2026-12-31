@@ -55,6 +55,11 @@ describe('revokeLiveAccess', () => {
     expect(later.state.stored).toEqual({ since });
   });
 
+  it('gives up on a database that does not answer', async () => {
+    const database: RevocationDatabase = { ref: () => ({ transaction: () => new Promise(() => {}) }) };
+    await expect(revokeLiveAccess(database, 'alex', 10)).rejects.toThrow('within 10 ms');
+  });
+
   it('refuses a uid that would leave its path', async () => {
     await expect(revokeLiveAccess(fakeDatabase(null).database, 'a/b')).rejects.toThrow(TypeError);
   });
@@ -73,9 +78,9 @@ describe('the workspace revision ping', () => {
     return { stored, database };
   }
 
-  it('only moves forward, and starts again after a delete', async () => {
+  it('moves forward on every publish, and starts again after a delete', async () => {
     const { stored, database } = fakeDatabase();
-    for (const [revision, expected] of [[3, 3], [2, 3], [5, 5], [5, 5]] as const) {
+    for (const [revision, expected] of [[3, 3], [2, 4], [7, 7], [1, 8]] as const) {
       await publishWorkspaceRevision(database, ID, revision);
       expect(stored.get(`workspaceRev/${ID}`)).toBe(expected);
     }

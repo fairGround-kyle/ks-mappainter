@@ -6,7 +6,7 @@
  * ADMIN_UIDS      Firebase uids that are admins whatever the allowlist says, separated by commas
  *                 (optional): the way in when the list has no admin
  * LIVE_DATABASE_URL  the app's own Realtime Database instance, where removing an editor ends their
- *                 live sessions and saving a workspace announces its new revision (optional;
+ *                 live sessions and saving a workspace announces the change (optional;
  *                 without it sessions last until their token expires, up to 1 h, and open tabs are
  *                 not told of changes)
  * GOOGLE_CLOUD_PROJECT, COMMIT_SHA, PORT
@@ -52,6 +52,7 @@ const server = createServer(createApp({
   pool,
   auth: getAuth(firebase),
   revocationDb: liveDb,
+  onWorkspaceCreated: liveDb && ((id, revision) => publishWorkspaceRevision(liveDb, id, revision)),
   onWorkspaceUpdated: liveDb && ((id, revision) => publishWorkspaceRevision(liveDb, id, revision)),
   onWorkspaceDeleted: liveDb && ((id) => removeWorkspaceRevision(liveDb, id)),
   blobs: createGcsBlobStore(new Storage().bucket(required('ASSETS_BUCKET'))),

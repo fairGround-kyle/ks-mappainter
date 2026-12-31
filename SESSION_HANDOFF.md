@@ -51,7 +51,8 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
 - **#53** — provision the `fairground-labs` sandbox. No longer waits on #52.
 - **#56 part 2** — live presence in the app. Implement `LivePresence` from `src/storage/types.ts`;
   the API adapter's is empty. Pass `baseUrl: `${config.baseUrl}/api`` to `createLiveApi`. Listen to
-  `workspaceRev/{id}` and call the adapter's `store.refresh(id)` when it moves (null means deleted).
+  `workspaceRev/{id}` and call the adapter's `store.refresh(id)` whenever it moves (it is not the
+  revision number; null means deleted).
   Until then an open tab sees a collaborator's change only after its own save is refused. The
   Firebase adapter also leaves the old presence listener running after "Make a copy…"; replacing it
   fixes that. It needs `@fairground-co/live` in the root package, so it waits for #57. Set

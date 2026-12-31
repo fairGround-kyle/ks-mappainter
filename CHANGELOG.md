@@ -12,8 +12,9 @@ Replacing it is #11.
 
 Server and configuration only; nothing is deployed and the live site is unchanged.
 
-- **Saving a workspace announces its new revision** at `workspaceRev/{id}` in the Realtime Database,
-  and deleting it removes the entry. The app does not listen yet.
+- **Creating or saving a workspace raises `workspaceRev/{id}`** in the Realtime Database, and
+  deleting it removes the entry. The app does not listen yet.
+- **Removing an editor no longer waits on an unreachable Realtime Database** for more than 3 seconds.
 - **Added rules for the `fg-labs-mappainter` database** (presence and the revision ping only) and a
   `firebase.json` that names it and the Hosting site.
 - **A failed `pg_dump` backup no longer leaves a partial `.dump` file behind.**

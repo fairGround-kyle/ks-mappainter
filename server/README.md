@@ -50,10 +50,12 @@ write.
 own Realtime Database instance. Without it, or if the write fails, the removal still stands and a
 session that is already open lasts until its token expires.
 
-**Telling open tabs about changes** uses the same database. After a `PUT` commits, the API raises
-`workspaceRev/{id}` to the new revision (never lower); a `DELETE` removes it. A live session for the
-workspace may read it, and nothing else may write it. The reply waits at most 3 seconds, and a
-failure is only logged: the change stands, and a tab catches up at the next revision it hears of.
+**Telling open tabs about changes** uses the same database. After a `POST` or `PUT` commits, the API
+raises `workspaceRev/{id}`: always higher than it was, and at least the workspace's revision, so a
+client fetches again whenever it moves and does not read it as the revision. A `DELETE` removes it. A
+live session for the workspace may read it, and no client may write it. One instance writes for one
+workspace at a time. Each write, like the one that ends live sessions, is waited for at most
+3 seconds, and a failure is only logged: the change stands, and a tab catches up at the next one.
 
 The rules are in `../firebase/fg-labs-mappainter.database.rules.json`, and `../firebase.json` names
 the instance and the Hosting site (ops `docs/labs-hosting.md`). `../firebase/database.rules.json` is

@@ -26,7 +26,7 @@ export interface RevisionDatabase {
 }
 
 /** How long a request waits for the Realtime Database, which queues writes while it is unreachable. */
-export const REVISION_TIMEOUT_MS = 3000;
+export const LIVE_TIMEOUT_MS = 3000;
 
 /** Where a workspace's latest revision is announced. Only this API writes it (firebase/). */
 export function workspaceRevPath(workspaceId: string): string {
@@ -44,21 +44,19 @@ async function within(write: Promise<unknown>, ms: number): Promise<void> {
 }
 
 /**
- * Tells open clients that a workspace has a newer revision, so they fetch it again. Call it
- * after the update commits.
+ * Tells open clients that a workspace has changed, so they fetch it again. Call it after a create
+ * or an update commits.
  */
 export async function publishWorkspaceRevision(
-  database: RevisionDatabase, workspaceId: string, revision: number, timeoutMs = REVISION_TIMEOUT_MS,
+  database: RevisionDatabase, workspaceId: string, revision: number, timeoutMs = LIVE_TIMEOUT_MS,
 ): Promise<void> {
-  // Forward only: writes can arrive out of order.
-  await within(database.ref(workspaceRevPath(workspaceId)).transaction((current) => Math.max(current ?? 0, revision)), timeoutMs);
+  // Every call moves it, to at least the revision. A number left behind (a failed delete, or a late
+  // write from another instance) must not hide the changes to a workspace made again with the same id.
+  await within(database.ref(workspaceRevPath(workspaceId)).transaction((current) => Math.max((current ?? 0) + 1, revision)), timeoutMs);
 }
 
-/**
- * Call it after a workspace is deleted. A client may create one with the same id again, which
- * starts at revision 1, and the forward-only ping would then stay at the old number.
- */
-export async function removeWorkspaceRevision(database: RevisionDatabase, workspaceId: string, timeoutMs = REVISION_TIMEOUT_MS): Promise<void> {
+/** Call it after a workspace is deleted. */
+export async function removeWorkspaceRevision(database: RevisionDatabase, workspaceId: string, timeoutMs = LIVE_TIMEOUT_MS): Promise<void> {
   await within(database.ref(workspaceRevPath(workspaceId)).remove(), timeoutMs);
 }
 
@@ -88,8 +86,8 @@ export async function createLiveSession(
  * Ends every live session `uid` has in this app. Call it after committing any change that takes
  * a person's access away (§ 3.4): here, removing them from the allowlist.
  */
-export async function revokeLiveAccess(database: RevocationDatabase, uid: string): Promise<void> {
+export async function revokeLiveAccess(database: RevocationDatabase, uid: string, timeoutMs = LIVE_TIMEOUT_MS): Promise<void> {
   const since = Date.now() + TIMINGS.revocationMargin;
   // Forward only: a slow write from an earlier removal must not undo a later one.
-  await database.ref(rtdbRevokedPath(LIVE_APP, uid)).transaction((current) => ({ since: Math.max(current?.since ?? 0, since) }));
+  await within(database.ref(rtdbRevokedPath(LIVE_APP, uid)).transaction((current) => ({ since: Math.max(current?.since ?? 0, since) })), timeoutMs);
 }

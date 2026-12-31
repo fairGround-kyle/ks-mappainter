@@ -72,7 +72,7 @@
     },
     "workspaceRev": {
       "$workspaceId": {
-        ".read": "auth.token.lv.a === 'mappainter' && auth.token.lv.d === 'workspace_' + $workspaceId && (auth.token.lv.m === 'w' || auth.token.lv.m === 'r') && auth.token.lv.i > 0 && auth.token.lv.x > now && (!root.child('liveRevoked').child('mappainter').child(auth.uid).exists() || root.child('liveRevoked').child('mappainter').child(auth.uid).child('since').val() < auth.token.lv.i)",
+        ".read": "auth.token.lv.a === 'mappainter' && auth.token.lv.d === 'workspace_' + $workspaceId && $workspaceId.matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/) && (auth.token.lv.m === 'w' || auth.token.lv.m === 'r') && auth.token.lv.i > 0 && auth.token.lv.x > now && (!root.child('liveRevoked').child('mappainter').child(auth.uid).exists() || root.child('liveRevoked').child('mappainter').child(auth.uid).child('since').val() < auth.token.lv.i)",
         ".write": false
       }
     }
