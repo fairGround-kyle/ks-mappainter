@@ -182,6 +182,50 @@ describe('profiles', () => {
     expect((await app.call('GET', '/api/profile?uid=alex', { as: SAM })).body.profile.displayName).toBe('Sam 2');
   });
 
+  it('patch only what is named, and keep every write made at once', async () => {
+    const patch = async (body: unknown) => app.call('PATCH', '/api/profile', { as: 'github.com:racer', body });
+    const at = (x: number) => ({ x, y: 0 });
+    // The first writes of a new person race to create the row.
+    const writes = await Promise.all([
+      patch({ displayName: 'Alex' }), patch({ tpY: 80 }),
+      ...Array.from({ length: 8 }, (_, i) => patch({ bookmarks: { [`ws_${i}`]: at(i) } })),
+      patch({ views: { ws_1: { zoom: 4 } } }),
+    ]);
+    expect(writes.map((r) => r.status)).toEqual(Array(11).fill(200));
+    const { body } = await patch({ bookmarks: { ws_0: null }, cursorColor: '#51CF66', tpY: null });
+    expect(body.profile).toMatchObject({ displayName: 'Alex', cursorColor: '#51cf66', tpY: null, views: { ws_1: { zoom: 4 } } });
+    expect(Object.keys(body.profile.bookmarks).sort()).toEqual(Array.from({ length: 7 }, (_, i) => `ws_${i + 1}`));
+    expect((await app.call('GET', '/api/profile', { as: 'google.com:other' })).body.profile.displayName).toBeNull();
+  });
+
+  it('keep at most 500 entries, the patched ones among them', async () => {
+    const many = (from: number, n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`ws_${from + i}`, { x: 0, y: 0 }]));
+    await app.call('PATCH', '/api/profile', { as: 'github.com:hoarder', body: { bookmarks: many(0, 500) } });
+    const { bookmarks } = (await app.call('PATCH', '/api/profile', { as: 'github.com:hoarder', body: { bookmarks: many(500, 2) } })).body.profile;
+    expect(Object.keys(bookmarks)).toHaveLength(500);
+    expect(bookmarks).toHaveProperty('ws_501');
+  });
+
+  it('refuse a patch from a guest, or with something unknown in it', async () => {
+    expect((await app.call('PATCH', '/api/profile', { as: GUEST, body: {} })).status).toBe(403);
+    expect((await app.call('PATCH', '/api/profile', { body: {} })).status).toBe(401);
+    expect((await app.call('PATCH', '/api/profile', { as: ALEX, body: { uid: 'sam' } })).status).toBe(422);
+  });
+
+  it('say whether one was ever written, even after everything in it is cleared', async () => {
+    const as = 'google.com:fresh';
+    const read = async () => (await app.call('GET', '/api/profile', { as })).body;
+    expect((await read()).exists).toBe(false);
+    await app.call('PATCH', '/api/profile', { as, body: { tpY: 80 } });
+    await app.call('PATCH', '/api/profile', { as, body: { tpY: null } });
+    expect(await read()).toMatchObject({ exists: true, profile: { displayName: null, cursorColor: null, tpY: null, bookmarks: {}, views: {} } });
+  });
+
+  it('tell only an admin that they are one', async () => {
+    expect((await app.call('GET', '/api/profile', { as: 'google.com:boss' })).body.isAdmin).toBe(true);
+    expect((await app.call('GET', '/api/profile', { as: ALEX })).body.isAdmin).toBe(false);
+  });
+
   it('treat a blank name as not set', async () => {
     for (const displayName of ['', '   ']) {
       expect((await app.call('PUT', '/api/profile', { as: ALEX, body: { ...mine, displayName } })).body.profile).toEqual({ ...mine, displayName: null });

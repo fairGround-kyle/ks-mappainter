@@ -1,6 +1,6 @@
 import type { ApiConfig } from '../config';
 import type {
-  CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
+  AuthUser, CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, LoadedProfile, ProfilePatch, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
 } from './types';
 
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.0/';
@@ -21,6 +21,8 @@ export interface ApiClientOptions {
   getToken(): Promise<string | null>;
   /** Who is signed in, to recognise their own workspaces. */
   identity(): { uid: string; login: string };
+  /** The uid `getToken` would answer for now. */
+  currentUid?(): string | undefined;
   fetch?: typeof fetch;
 }
 
@@ -47,10 +49,16 @@ function toHeight(text: string | null): number | null {
 }
 
 /** The `/api/*` client. It has no DOM or Firebase in it, so it can be tested alone. */
-export function createApiClient({ baseUrl, getToken, identity, fetch: send = (...args) => fetch(...args) }: ApiClientOptions): ApiClient {
-  async function call(method: string, path: string, { json, blob, revision }: { json?: unknown; blob?: Blob; revision?: number } = {}): Promise<any> {
+export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch: send = (...args) => fetch(...args) }: ApiClientOptions): ApiClient {
+  /** With `uid`, the request is for that person only, and is not sent once someone else is signed in. */
+  async function call(method: string, path: string, { json, blob, revision, uid }: { json?: unknown; blob?: Blob; revision?: number; uid?: string | undefined } = {}): Promise<any> {
+    const stillThem = () => {
+      if (uid !== undefined && currentUid && currentUid() !== uid) throw new Error('The signed-in user changed.');
+    };
+    stillThem();
     const headers: Record<string, string> = {};
     const token = await getToken();
+    stillThem();
     if (token) headers.Authorization = `Bearer ${token}`;
     if (json !== undefined) headers['Content-Type'] = 'application/json';
     if (revision !== undefined) headers['If-Match'] = `"${revision}"`;
@@ -157,14 +165,28 @@ export function createApiClient({ baseUrl, getToken, identity, fetch: send = (..
     },
 
     profile: {
-      async load() {
-        const { profile: { tpY, ...rest } } = await call('GET', '/api/profile');
-        return { ...rest, teleportY: tpY === null ? null : String(tpY) } as UserProfile;
+      async load(uid) { return fromApi(await call('GET', '/api/profile', { uid })); },
+      async save(profile: UserProfile, uid?: string) {
+        const { displayName, teleportY, isAdmin: _isAdmin, exists: _exists, ...rest } = profile as LoadedProfile;
+        await call('PUT', '/api/profile', { uid, json: { ...rest, displayName: toName(displayName), tpY: toHeight(teleportY) } });
       },
-      async save({ displayName, teleportY, ...rest }) {
-        await call('PUT', '/api/profile', { json: { ...rest, displayName: displayName?.trim() || null, tpY: toHeight(teleportY) } });
+      async patch({ displayName, teleportY, ...rest }: ProfilePatch, uid?: string) {
+        const json = {
+          ...rest,
+          ...(displayName !== undefined && { displayName: toName(displayName) }),
+          ...(teleportY !== undefined && { tpY: toHeight(teleportY) }),
+        };
+        return fromApi(await call('PATCH', '/api/profile', { uid, json }));
       },
     },
+  };
+}
+
+const toName = (name: string | null) => name?.trim() || null;
+function fromApi({ profile: { tpY, ...rest }, isAdmin, exists }: any): LoadedProfile {
+  return {
+    ...rest, teleportY: tpY === null ? null : String(tpY),
+    ...(isAdmin === true && { isAdmin }), ...(typeof exists === 'boolean' && { exists }),
   };
 }
 
@@ -175,10 +197,13 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
     import(/* @vite-ignore */ SDK + 'firebase-auth.js'),
   ]);
   const { getAuth, onAuthStateChanged, signInAnonymously, signOut, signInWithPopup, signInWithRedirect,
-    getRedirectResult, GithubAuthProvider, getAdditionalUserInfo } = authMod;
+    getRedirectResult, GithubAuthProvider, GoogleAuthProvider, getAdditionalUserInfo } = authMod;
   const auth = getAuth(initializeApp(config.firebase));
   /** The login only: the OAuth token is never read, passed on or stored. */
-  const reportLogin = (res: unknown) => { if (res) host.onGitHubCredential({ login: getAdditionalUserInfo(res)?.username }); };
+  const reportLogin = (res: unknown) => {
+    const info = res ? getAdditionalUserInfo(res) : null;
+    if (info && info.providerId !== 'google.com') host.onGitHubCredential({ login: info.username });
+  };
   try { reportLogin(await getRedirectResult(auth)); } catch (e) { console.warn('redirect result', e); }
 
   return {
@@ -186,11 +211,27 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
       baseUrl: config.baseUrl,
       getToken: async () => (await auth.currentUser?.getIdToken()) ?? null,
       identity: host.identity,
+      currentUid: () => auth.currentUser?.uid,
     }),
     // #56 replaces this with @fairground-co/live/presence.
     live: { join() {}, leave() {}, update() {}, peek: async () => [] },
     auth: {
-      onChange(cb) { onAuthStateChanged(auth, cb); },
+      onChange(cb) {
+        let latest = 0;
+        onAuthStateChanged(auth, async (u: any) => {
+          const turn = ++latest;
+          host.onUserChanging?.(u?.uid ?? null);
+          const user: AuthUser | null = u && { uid: u.uid, isAnonymous: u.isAnonymous, displayName: u.displayName };
+          if (user && !user.isAnonymous) {
+            // The provider of this session, which is what the API checks.
+            const token = await u.getIdTokenResult().catch(() => null);
+            user.provider = token?.signInProvider ?? u.providerData[0]?.providerId;
+          }
+          if (turn === latest) cb(user); // a later change may have overtaken this one
+        });
+      },
+      async signInGoogle() { await signInWithPopup(auth, new GoogleAuthProvider()); },
+      signInGoogleRedirect() { return signInWithRedirect(auth, new GoogleAuthProvider()); },
       async signInGitHub() { reportLogin(await signInWithPopup(auth, new GithubAuthProvider())); },
       signInGitHubRedirect() { return signInWithRedirect(auth, new GithubAuthProvider()); },
       signInGuest() { return signInAnonymously(auth); },

@@ -34,6 +34,8 @@ export interface WorkspaceStore {
   remove(id: string): Promise<void>;
 }
 export interface LiveWorkspaceStore extends WorkspaceStore {
+  /** Fetch again and hand it to subscribers, for stores that do not watch for changes. */
+  refresh?(id: string): Promise<void>;
   /** Calls back with the current document, then again on every change. */
   subscribe(id: string, cb: (doc: StoredWorkspace | null) => void): Unsubscribe;
 }
@@ -56,10 +58,22 @@ export interface UserProfile {
   bookmarks: Record<string, Column>;
   views: Record<string, SavedView>;
 }
-/** Always the signed-in person's own profile. `save` replaces all of it. */
+/**
+ * What `load` answers. `isAdmin`: the caller may delete any workspace. `exists`: a profile has been
+ * written, even if everything in it has since been cleared. Both are read-only, and never saved.
+ */
+export type LoadedProfile = UserProfile & { isAdmin?: boolean; exists?: boolean };
+/** Only what changed. In `bookmarks` and `views`, null removes that workspace's entry. */
+export type ProfilePatch = Partial<Pick<UserProfile, 'displayName' | 'cursorColor' | 'teleportY'>>
+  & { bookmarks?: Record<string, Column | null>; views?: Record<string, SavedView | null> };
+/**
+ * Always the signed-in person's own profile. `save` replaces all of it; `patch` changes what it
+ * names. With a `uid`, a call is refused unless that person is still signed in.
+ */
 export interface ProfileStore {
-  load(): Promise<UserProfile>;
-  save(profile: UserProfile): Promise<void>;
+  load(uid?: string): Promise<LoadedProfile>;
+  save(profile: UserProfile, uid?: string): Promise<void>;
+  patch(patch: ProfilePatch, uid?: string): Promise<LoadedProfile>;
 }
 
 /** What one browser session broadcasts about its user. */
@@ -82,13 +96,20 @@ export interface LivePresence {
   peek(id: string): Promise<string[]>;
 }
 
-export interface AuthUser { uid: string; isAnonymous: boolean; displayName: string | null }
+export interface AuthUser {
+  uid: string; isAnonymous: boolean; displayName: string | null;
+  /** How they signed in, e.g. `google.com`. Absent = GitHub (the Firebase adapter). */
+  provider?: string;
+}
 export interface AuthAdapter {
   onChange(cb: (user: AuthUser | null) => void): void;
   signInGitHub(): Promise<void>;
   /** Popup-blocker fallback: navigates away and back. */
   signInGitHubRedirect(): Promise<void>;
   signInGuest(): Promise<void>;
+  /** Absent = the backend does not offer Google (the Firebase adapter). */
+  signInGoogle?(): Promise<void>;
+  signInGoogleRedirect?(): Promise<void>;
   signOut(): Promise<void>;
 }
 
@@ -105,4 +126,6 @@ export interface CloudHost {
   identity(): { uid: string; sessionId: string; signedIn: boolean; login: string };
   presence(): Presence;
   onGitHubCredential(cred: { token?: string; login?: string }): void;
+  /** The signed-in user is changing; called at once, before anything is looked up about them. */
+  onUserChanging?(uid: string | null): void;
 }

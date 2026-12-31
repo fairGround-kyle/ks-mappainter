@@ -1,12 +1,15 @@
 import { $, $button, $input, closest } from '../dom';
 import { ADMIN_LOGIN } from '../config';
-import { session } from '../state/session';
+import { accountLabel, ownerKey, session, signInChoices } from '../state/session';
 import { ui } from '../state/ui-settings';
+import { flushProfile } from '../workspace/profile-sync';
 import { renderColorGrid } from './profile';
 
 export function canDeleteCurrent(): boolean {
-  const { cloud, role, wsOwner, ghLogin } = session;
-  return !cloud || (role === 'github' && (wsOwner === '' || ghLogin === wsOwner || ghLogin.toLowerCase() === ADMIN_LOGIN));
+  const { cloud, role, wsOwner, ghLogin, isAdmin } = session;
+  // Only the Firebase backend (no profile store) knows its admin by GitHub login.
+  return !cloud || (role === 'writer' && (wsOwner === '' || ownerKey() === wsOwner || isAdmin
+    || (!cloud.profile && ghLogin.toLowerCase() === ADMIN_LOGIN)));
 }
 
 /** Enable/disable workspace controls per role. */
@@ -17,23 +20,26 @@ export function applyRoleUI(): void {
 
 /** The sign-in / account panel adapts to the current role; opened from the badge. */
 export function updateAuthOverlay(): void {
-  const { role, ghLogin } = session;
+  const { role } = session;
+  const google = !!session.cloud?.auth.signInGoogle, ways = signInChoices();
   const t = $('authTitle'), m = $('authMsg'), gh = $('authGithub'), guest = $('authGuest'), so = $('authSignout'), cl = $('authClose');
   $('authErr').textContent = ''; $('authProfile').style.display = role ? 'block' : 'none';
-  $('acctMc').style.display = role === 'github' ? 'flex' : 'none'; // "I'm in Minecraft" only for GitHub users
+  $('acctMc').style.display = role === 'writer' ? 'flex' : 'none'; // "I'm in Minecraft" only for writers
+  $('authGoogle').style.display = google && role !== 'writer' ? '' : 'none';
   $input('ingame').checked = ui.inGame; renderColorGrid();
-  if (role === 'github') {
+  if (role === 'writer') {
     t.textContent = 'Account';
-    m.innerHTML = 'Signed in with GitHub as <b>' + ghLogin + '</b> — full read/write.';
+    m.innerHTML = 'Signed in with ' + (session.provider === 'google' ? 'Google' : 'GitHub') + ' as <b></b> — full read/write.';
+    m.querySelector('b')!.textContent = accountLabel(); // a name is text, never markup
     gh.style.display = 'none'; guest.style.display = 'none'; so.style.display = ''; cl.style.display = '';
   } else if (role === 'guest') {
     t.textContent = 'Viewing as guest';
-    m.textContent = 'Guests are read-only. Sign in with GitHub to create, edit, and publish.';
+    m.textContent = `Guests are read-only. Sign in with ${ways} to create, edit, and publish.`;
     gh.style.display = ''; gh.textContent = 'Sign in with GitHub'; guest.style.display = 'none'; so.style.display = 'none';
     cl.style.display = ''; cl.textContent = 'Stay as guest';
   } else {
     t.textContent = 'Join this workspace';
-    m.textContent = 'Sign in with GitHub to create & edit shared workspaces and publish images. Or continue as a guest to view in read-only mode.';
+    m.textContent = `Sign in with ${ways} to create & edit shared workspaces and publish images. Or continue as a guest to view in read-only mode.`;
     gh.style.display = ''; gh.textContent = 'Sign in with GitHub'; guest.style.display = ''; so.style.display = 'none'; cl.style.display = 'none';
   }
 }
@@ -45,23 +51,24 @@ function openAuthOverlay() {
   o.style.left = Math.max(6, Math.min(window.innerWidth - 306, r.right - 300)) + 'px'; o.style.top = (r.bottom + 6) + 'px';
 }
 
-async function signInGitHub() {
+/** Sign in with a popup, or by redirect when the popup cannot be used. */
+async function signIn(provider: 'GitHub' | 'Google') {
   const err = $('authErr'); err.textContent = '';
   const auth = session.cloud?.auth;
   if (!auth) { err.textContent = 'Cloud not ready yet — try again in a moment.'; return; }
   try {
-    await auth.signInGitHub();
+    await auth[`signIn${provider}`]!();
   } catch (e: any) {
     const code = e.code || e.message || '';
     if (/popup-blocked|popup-closed|cancelled-popup|operation-not-supported/.test(code)) {
-      try { await auth.signInGitHubRedirect(); } // navigates away & back
+      try { await auth[`signIn${provider}Redirect`]!(); } // navigates away & back
       catch (e2: any) { err.textContent = 'Sign-in failed: ' + (e2.code || e2.message); }
       return;
     }
     err.textContent = /unauthorized-domain/.test(code)
       ? 'This site isn’t authorized. In Firebase → Authentication → Settings → Authorized domains, add: ' + location.hostname
       : 'Sign-in failed: ' + code;
-    console.error('github sign-in', e);
+    console.error(provider + ' sign-in', e);
   }
 }
 
@@ -69,9 +76,11 @@ export function initAccount(): void {
   const overlay = $('authOverlay');
   $('conn').onclick = e => { e.stopPropagation(); if (overlay.classList.contains('show')) overlay.classList.remove('show'); else openAuthOverlay(); };
   $('authClose').onclick = () => overlay.classList.remove('show');
-  $('authSignout').onclick = () => session.cloud?.auth.signOut();
+  // Send waiting settings while the sign-in that may write them still exists.
+  $('authSignout').onclick = async () => { await flushProfile(); await session.cloud?.auth.signOut(); };
   overlay.addEventListener('click', e => e.stopPropagation()); // keep clicks inside from closing it
   document.addEventListener('click', e => { if (!closest(e, '#authOverlay,#conn')) overlay.classList.remove('show'); });
-  $('authGithub').onclick = signInGitHub;
+  $('authGithub').onclick = () => signIn('GitHub');
+  $('authGoogle').onclick = () => signIn('Google');
   $('authGuest').onclick = () => session.cloud?.auth.signInGuest();
 }

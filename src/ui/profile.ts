@@ -4,6 +4,7 @@ import { session } from '../state/session';
 import { loadProfile, setCursorColor, setDisplayName, ui } from '../state/ui-settings';
 import { scheduleRender } from '../viewport/render';
 import { broadcastSel } from '../workspace/presence';
+import { noteProfile } from '../workspace/profile-sync';
 import { updateBmBtn } from './column-menus';
 import { updateConn } from './connection';
 import { renderPeerList } from './peers';
@@ -19,10 +20,11 @@ export function renderColorGrid(): void {
 }
 function setUserColor(hex: string, auto: boolean) {
   setCursorColor(ui, hex, auto);
+  if (!auto) noteProfile('cursorColor', hex); // an automatic move around a peer is not a choice
   $input('wsColor').value = hex;
   renderColorGrid(); updateBmBtn(); scheduleRender(); session.cloud?.live.update();
 }
-function pickUnusedColor() {
+export function pickUnusedColor() {
   const used = peerColors();
   return PRESENCE_COLORS.find(c => !used.has(c.toLowerCase())) || PRESENCE_COLORS[Math.floor(Math.random() * PRESENCE_COLORS.length)];
 }
@@ -41,7 +43,7 @@ export function restoreProfile(): void {
 }
 
 export function initProfile(): void {
-  $('wsName').oninput = () => { setDisplayName(ui, $input('wsName').value); updateConn(); session.cloud?.live.update(); };
+  $('wsName').oninput = () => { setDisplayName(ui, $input('wsName').value); noteProfile('displayName', ui.displayName); updateConn(); session.cloud?.live.update(); };
   $('wsColorGrid').addEventListener('click', e => { const s = closest(e, '.csw'); if (s) setUserColor(s.dataset.c!, false); });
   $('ingame').onchange = () => { ui.inGame = $input('ingame').checked; broadcastSel(); renderPeerList(); };
 }

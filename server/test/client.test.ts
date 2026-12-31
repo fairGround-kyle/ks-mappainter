@@ -44,8 +44,8 @@ it('keeps a profile for its own user', async () => {
   const [alex, sam] = [await client(ALEX), await client(SAM)];
   const mine = { displayName: 'Alex', cursorColor: '#51cf66', teleportY: '80', bookmarks: { ws_1: { x: 1, y: 2 } }, views: { ws_1: { zoom: 8, panX: 0, panY: 0, sel: null } } };
   await alex.profile.save(mine);
-  expect(await alex.profile.load()).toEqual(mine);
+  expect(await alex.profile.load()).toEqual({ ...mine, exists: true });
   expect((await sam.profile.load()).displayName).toBeNull();
   await alex.profile.save({ ...mine, displayName: '', teleportY: '80abc' }); // what a cleared name looks like in the app
-  expect(await alex.profile.load()).toEqual({ ...mine, displayName: null, teleportY: null });
+  expect(await alex.profile.load()).toEqual({ ...mine, displayName: null, teleportY: null, exists: true });
 });

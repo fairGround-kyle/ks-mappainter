@@ -1,10 +1,11 @@
-import { session } from './session';
+import { accountLabel, session } from './session';
 import { DEFAULT_COLOR, ui } from './ui-settings';
 
 export function userName(): string {
   const n = (ui.displayName || '').trim();
   if (n && n !== 'github user') return n;
-  if (session.role === 'github' && session.ghLogin && session.ghLogin !== 'github user') return session.ghLogin;
+  const account = accountLabel();
+  if (session.role === 'writer' && account && account !== 'github user') return account;
   return n || 'Anonymous';
 }
 export const userColor = () => ui.cursorColor || DEFAULT_COLOR;

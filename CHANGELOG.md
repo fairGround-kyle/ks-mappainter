@@ -8,6 +8,17 @@ is a **build number**, not a release: `deploy.yml` computes it from `git rev-lis
 HEAD` at deploy time. It moves on docs commits and cannot express a breaking change.
 Replacing it is #11.
 
+## 2026-12-31 — Google sign-in and profile sync (#59)
+
+Applies only where the app uses `mappainter-api`; the live site is unchanged.
+
+- **Added "Sign in with Google".** A Google user is shown by their Google name and never takes on a
+  GitHub login left in the browser.
+- **Your settings follow you:** display name, cursor colour, teleport height, bookmarks (now kept per
+  workspace) and each workspace's view are loaded at sign-in and saved a moment after they change.
+  Signing in as someone else does not carry the last account's settings over.
+- **Admins (`ADMIN_UIDS`) can use the Delete button.** `GET /api/profile` now returns `isAdmin`.
+
 ## 2026-12-31 — `mappainter-api` (#55)
 
 The new backend, not deployed yet. The live site still uses Firebase and behaves the same.

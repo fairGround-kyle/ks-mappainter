@@ -1,6 +1,6 @@
 import { $, $img } from '../dom';
 import { FIREBASE_CONFIG } from '../config';
-import { session } from '../state/session';
+import { accountLabel, session } from '../state/session';
 
 /** Connection + identity badge in the header, and the LED on the column pad. */
 export function updateConn(): void {
@@ -13,10 +13,10 @@ export function updateConn(): void {
   else if (session.wsId) { const n = Object.keys(session.peers).length; cls = 'live'; txt = n ? `Live · ${n + 1} online` : 'Live · just you'; tip = 'Connected to the shared workspace; edits and highlighted columns sync live.'; }
   else { cls = 'ready'; txt = 'Cloud ready'; tip = 'Connected to the cloud. Open or save a workspace to start collaborating.'; }
   // identity in the badge: avatar + name when signed in, else status text
-  el.className = 'conn ' + cls + (role === 'github' ? ' id' : '');
-  $('connLabel').textContent = role === 'github' ? ghLogin : role === 'guest' ? 'Guest' : txt;
+  el.className = 'conn ' + cls + (role === 'writer' && ghLogin ? ' id' : ''); // 'id' shows an avatar
+  $('connLabel').textContent = role === 'writer' ? accountLabel() : role === 'guest' ? 'Guest' : txt;
   const av = $img('myAvatar');
-  if (role === 'github' && ghLogin) av.src = 'https://github.com/' + encodeURIComponent(ghLogin) + '.png?size=36';
+  if (role === 'writer' && ghLogin) av.src = 'https://github.com/' + encodeURIComponent(ghLogin) + '.png?size=36';
   else av.removeAttribute('src');
   el.style.cursor = cloud ? 'pointer' : 'default';
   el.title = cloud ? (txt + ' — ' + tip + ' · Click to manage sign-in.') : tip;

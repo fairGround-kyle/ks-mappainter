@@ -1,7 +1,7 @@
 import { $ } from '../dom';
 import { applyWorkspaceDocument, project, savePrefs } from '../state/project-settings';
-import { canWrite, session } from '../state/session';
-import { loadView } from '../state/ui-settings';
+import { canWrite, ownerKey, session, signInChoices } from '../state/session';
+import { loadView, ui } from '../state/ui-settings';
 import type { StoredWorkspace, Unsubscribe } from '../storage/types';
 import { applyRoleUI, canDeleteCurrent } from '../ui/account';
 import { applyColSize, renderColumn } from '../ui/column-list';
@@ -14,6 +14,7 @@ import { drawMini } from '../viewport/minimap';
 import { processImage } from '../viewport/process-image';
 import { captureWorkspace, store } from './autosave';
 import { loadFromSource, loadRepoImage, publishImage } from './images';
+import { forgetWorkspace, noteBookmark, restoreBookmark } from './profile-sync';
 
 const LAST_WS_KEY = 'mcmp_last_ws';
 
@@ -45,11 +46,12 @@ export async function refreshWsList(): Promise<void> {
 
 /** Create + persist a workspace immediately (no Save button; changes autosave after). */
 async function createWorkspace(defaultName: string) {
-  if (!canWrite()) { setWsStatus('Sign in with GitHub to save.'); return; }
+  if (!canWrite()) { setWsStatus(`Sign in with ${signInChoices()} to save.`); return; }
   const typed = prompt('Name this workspace:', defaultName); if (typed === null) return;
   const name = typed.trim() || defaultName, { cloud } = session;
   const id = store().newId?.() ?? 'ws_' + Math.random().toString(36).slice(2, 9);
-  session.wsId = id; session.wsOwner = cloud ? session.ghLogin : '';
+  session.wsId = id; session.wsOwner = cloud ? ownerKey() : '';
+  noteBookmark(id, ui.bookmark); // a copy keeps it
   localStorage.setItem(LAST_WS_KEY, id);
   await store().save(id, captureWorkspace(name));
   await refreshWsList(); updateWsTitle(name); applyRoleUI();
@@ -59,7 +61,7 @@ async function createWorkspace(defaultName: string) {
 
 function newWorkspaceFromCurrentImage() {
   const def = (session.imageName || 'Map').replace(/\.\w+$/, '') || 'Untitled';
-  if (!canWrite()) { setWsStatus('Loaded locally — sign in with GitHub to save & share.'); return; }
+  if (!canWrite()) { setWsStatus(`Loaded locally — sign in with ${signInChoices()} to save & share.`); return; }
   // warn (don't block) if this exact image already has a workspace — steer toward joining it
   const dups = project.imagePath ? session.wsList.filter(w => w.imagePath === project.imagePath) : [];
   if (dups.length) {
@@ -87,8 +89,8 @@ export function loadFile(file: File | undefined): void {
   const img = new Image();
   img.onload = async () => {
     loadFromSource(img, 'new');
-    // GitHub users: publish the file to the shared library, then create the workspace
-    if (session.cloud && session.role === 'github') { setWsStatus('Uploading to shared library…'); await publishImage(file, file.name); }
+    // Signed-in users: publish the file to the shared library, then create the workspace
+    if (session.cloud && session.role === 'writer') { setWsStatus('Uploading to shared library…'); await publishImage(file, file.name); }
     newWorkspaceFromCurrentImage();
   };
   img.src = URL.createObjectURL(file);
@@ -104,6 +106,7 @@ export async function openWorkspace(id: string): Promise<void> {
   session.wsId = id;
   localStorage.setItem(LAST_WS_KEY, id);
   session.pendingView = loadView(id); // remembered zoom/pan/column
+  restoreBookmark(id);
   const { cloud } = session;
   if (cloud) {
     unsubscribeWs = cloud.store.subscribe(id, applyWorkspace);
@@ -128,6 +131,7 @@ async function deleteCurrentWorkspace() {
   if (typed === null) return;
   if (typed.trim() !== nm) { setWsStatus('Name didn’t match — not deleted.'); return; }
   await store().remove(session.wsId);
+  forgetWorkspace(session.wsId);
   localStorage.removeItem(LAST_WS_KEY); session.wsId = ''; session.wsOwner = '';
   await refreshWsList(); updateWsTitle(''); applyRoleUI(); setWsStatus('Deleted “' + nm + '”.');
 }

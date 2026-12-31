@@ -7,7 +7,7 @@ import type { Presence } from '../storage/types';
 export function currentPresence(): Presence {
   const s = session.idle ? null : ui.selected;
   return {
-    name: userName(), login: session.role === 'github' ? session.ghLogin : '', color: userColor(),
+    name: userName(), login: session.role === 'writer' ? session.ghLogin : '', color: userColor(),
     x: s ? s.x : null, y: s ? s.y : null, idle: session.idle, ingame: ui.inGame,
   };
 }

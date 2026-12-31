@@ -4,7 +4,7 @@ import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
 import { serverRelease } from './db/release.ts';
 import { images, userProfiles, workspaces } from './db/schema.ts';
-import type { Profile, ProjectInput } from './validate.ts';
+import type { Profile, ProfilePatch, ProjectInput } from './validate.ts';
 
 export type Image = Omit<typeof images.$inferSelect, 'objectKey' | 'updatedAt'>;
 export type Workspace = typeof workspaces.$inferSelect & { imageName: string | null };
@@ -31,6 +31,18 @@ const profileColumns = {
   displayName: userProfiles.displayName, cursorColor: userProfiles.cursorColor, tpY: userProfiles.tpY,
   bookmarks: userProfiles.bookmarks, views: userProfiles.views,
 };
+
+const MAX_PROFILE_ENTRIES = 500;
+
+/** `changes` laid over a map; null removes. Changed keys go last, so trimming drops them last. */
+function mergeEntries<T>(current: Record<string, T>, changes: Record<string, T | null> = {}): Record<string, T> {
+  const next = { ...current };
+  for (const [key, value] of Object.entries(changes)) {
+    delete next[key];
+    if (value !== null) next[key] = value;
+  }
+  return Object.fromEntries(Object.entries(next).slice(-MAX_PROFILE_ENTRIES));
+}
 
 /** Every query of the API. Each call is one transaction, refused unless the schema release matches. */
 export function createStore(pool: pg.Pool) {
@@ -99,5 +111,20 @@ export function createStore(pool: pg.Pool) {
       (await db.insert(userProfiles).values({ uid, ...profile })
         .onConflictDoUpdate({ target: userProfiles.uid, set: { ...profile, updatedAt: sql`now()` } })
         .returning(profileColumns))[0]!),
+
+    /** Changes only what `patch` names. The row stays locked, so writes at once all survive. */
+    patchProfile: (uid: string, { bookmarks, views, ...fields }: ProfilePatch): Promise<Profile> => run(uid, async (db) => {
+      await db.insert(userProfiles).values({ uid }).onConflictDoNothing();
+      const [current] = await db.select(profileColumns).from(userProfiles).where(eq(userProfiles.uid, uid)).for('update');
+      const [written] = await db.update(userProfiles)
+        .set({
+          ...fields,
+          bookmarks: mergeEntries(current!.bookmarks, bookmarks),
+          views: mergeEntries(current!.views, views),
+          updatedAt: sql`now()`,
+        })
+        .where(eq(userProfiles.uid, uid)).returning(profileColumns);
+      return written!;
+    }),
   };
 }
