@@ -11,7 +11,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { stat, writeFile } from 'node:fs/promises';
+import { rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
@@ -60,10 +60,15 @@ async function dump(url: string, directory: string, { database, schemaRelease }:
   if (password) connection.password = '';
   const file = join(directory, `${database}-${schemaRelease}-${new Date().toISOString().replace(/[:.]/g, '')}.dump`);
   await writeFile(file, '', { flag: 'wx', mode: 0o600 });
-  // The migrator owns every table, so row-level security hides nothing from the dump.
-  await run('pg_dump', 'pg_dump', ['--format=custom', `--role=${database}_migrator`, `--file=${file}`, `--dbname=${connection.href}`],
-    { ...env, ...(password && { PGPASSWORD: password }) });
-  await run('pg_restore --list', 'pg_restore', ['--list', file], env); // it is a complete archive
+  try {
+    // The migrator owns every table, so row-level security hides nothing from the dump.
+    await run('pg_dump', 'pg_dump', ['--format=custom', `--role=${database}_migrator`, `--file=${file}`, `--dbname=${connection.href}`],
+      { ...env, ...(password && { PGPASSWORD: password }) });
+    await run('pg_restore --list', 'pg_restore', ['--list', file], env); // it is a complete archive
+  } catch (error) {
+    await rm(file, { force: true }).catch(() => {}); // empty or partial: not a backup
+    throw error;
+  }
   const hash = createHash('sha256');
   await pipeline(createReadStream(file), hash);
   return `${file} (${(await stat(file)).size} bytes, sha256 ${hash.digest('hex')})`;

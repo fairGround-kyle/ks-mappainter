@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createGcsBlobStore } from '../src/blobs.ts';
 import { normalizeEmail } from '../src/email.ts';
 import { safeFilename } from '../src/image-file.ts';
-import { revokeLiveAccess, type RevocationDatabase } from '../src/live.ts';
+import { publishWorkspaceRevision, removeWorkspaceRevision, revokeLiveAccess, type RevisionDatabase, type RevocationDatabase } from '../src/live.ts';
 
 describe('the GCS blob store', () => {
   function fakeBucket(download: () => Promise<[Buffer]>) {
@@ -55,8 +55,50 @@ describe('revokeLiveAccess', () => {
     expect(later.state.stored).toEqual({ since });
   });
 
+  it('gives up on a database that does not answer', async () => {
+    const database: RevocationDatabase = { ref: () => ({ transaction: () => new Promise(() => {}) }) };
+    await expect(revokeLiveAccess(database, 'alex', 10)).rejects.toThrow('within 10 ms');
+  });
+
   it('refuses a uid that would leave its path', async () => {
     await expect(revokeLiveAccess(fakeDatabase(null).database, 'a/b')).rejects.toThrow(TypeError);
+  });
+});
+
+describe('the workspace revision ping', () => {
+  const ID = '0b7e3c1a-9d2f-4e6a-8c5b-1f2a3d4e5f60';
+  function fakeDatabase() {
+    const stored = new Map<string, number>();
+    const database: RevisionDatabase = {
+      ref: (path) => ({
+        transaction: async (update) => { stored.set(path, update(stored.get(path) ?? null)); },
+        remove: async () => { stored.delete(path); },
+      }),
+    };
+    return { stored, database };
+  }
+
+  it('moves forward on every publish, and starts again after a delete', async () => {
+    const { stored, database } = fakeDatabase();
+    for (const [revision, expected] of [[3, 3], [2, 4], [7, 7], [1, 8]] as const) {
+      await publishWorkspaceRevision(database, ID, revision);
+      expect(stored.get(`workspaceRev/${ID}`)).toBe(expected);
+    }
+    await removeWorkspaceRevision(database, ID);
+    expect(stored.size).toBe(0);
+    await publishWorkspaceRevision(database, ID, 2);
+    expect(stored.get(`workspaceRev/${ID}`)).toBe(2);
+  });
+
+  it('gives up on a database that does not answer', async () => {
+    const never = () => new Promise<never>(() => {});
+    const database: RevisionDatabase = { ref: () => ({ transaction: never, remove: never }) };
+    await expect(publishWorkspaceRevision(database, ID, 1, 10)).rejects.toThrow('within 10 ms');
+    await expect(removeWorkspaceRevision(database, ID, 10)).rejects.toThrow('within 10 ms');
+  });
+
+  it('refuses an id that would leave its path', async () => {
+    await expect(publishWorkspaceRevision(fakeDatabase().database, 'a/b', 1)).rejects.toThrow(TypeError);
   });
 });
 

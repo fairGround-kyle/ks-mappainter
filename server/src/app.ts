@@ -23,10 +23,14 @@ export interface AppOptions {
   revocationDb?: RevocationDatabase | undefined;
   commit?: string;
   /**
-   * Called after an update commits, before the reply. #56 raises `workspaceRev/{id}` here. If it
-   * fails the update still stands, so the failure is logged and the reply is unchanged.
+   * Called after a create or an update commits, before the reply; main.ts raises
+   * `workspaceRev/{id}` here. If a hook fails the change still stands, so the failure is logged and
+   * the reply is unchanged. One workspace's hooks run one at a time, in this process.
    */
+  onWorkspaceCreated?: (id: string, revision: number) => Promise<void> | void;
   onWorkspaceUpdated?: (id: string, revision: number) => Promise<void> | void;
+  /** The same, after a delete commits; main.ts removes `workspaceRev/{id}` here. */
+  onWorkspaceDeleted?: (id: string) => Promise<void> | void;
   onError?: (error: unknown) => void;
 }
 
@@ -78,7 +82,7 @@ function toHttpError(error: unknown): HttpError | null {
   }
 }
 
-export function createApp({ pool, auth, blobs, adminUids = new Set(), revocationDb, commit = 'dev', onWorkspaceUpdated, onError = console.error }: AppOptions): RequestListener {
+export function createApp({ pool, auth, blobs, adminUids = new Set(), revocationDb, commit = 'dev', onWorkspaceCreated, onWorkspaceUpdated, onWorkspaceDeleted, onError = console.error }: AppOptions): RequestListener {
   const store = createStore(pool);
 
   /** Read again for every request, never cached, so a removal takes effect at once. */
@@ -111,6 +115,17 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), revocation
     }
   }
 
+  /** The last hook queued for each workspace that has one running. */
+  const hookQueues = new Map<string, Promise<void>>();
+
+  /** Runs `hook` after any already queued for this workspace. Call only once the change has committed. */
+  async function runHook(id: string, hook: () => Promise<void> | void): Promise<void> {
+    const run = (hookQueues.get(id) ?? Promise.resolve()).then(hook).catch(onError);
+    hookQueues.set(id, run);
+    await run;
+    if (hookQueues.get(id) === run) hookQueues.delete(id);
+  }
+
   const routes: [method: string, path: RegExp, handler: Handler][] = [
     ['GET', /^\/api\/version$/, async () =>
       ({ status: 200, body: { app: LIVE_APP, commit, schemaRelease: serverRelease.schemaRelease } })],
@@ -129,6 +144,7 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), revocation
     ['POST', /^\/api\/workspaces$/, async ({ req, user }) => {
       const { uid } = await requireEditor(user);
       const workspace = await store.createWorkspace(uid, parse(createWorkspaceBody, await readJson(req)));
+      await runHook(workspace.id, () => onWorkspaceCreated?.(workspace.id, workspace.revision));
       const reply = workspaceReply(201, workspace);
       return { ...reply, headers: { ...reply.headers, Location: `/api/workspaces/${workspace.id}` } };
     }],
@@ -151,11 +167,7 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), revocation
       if (revision === undefined) throw new HttpError(428, 'revision_required', 'Send the revision you edited, in If-Match or in the body.');
       const result = await store.updateWorkspace(uid, id!, revision, input);
       if ('refused' in result) refuse(result);
-      try {
-        await onWorkspaceUpdated?.(id!, result.revision);
-      } catch (error) {
-        onError(error);
-      }
+      await runHook(id!, () => onWorkspaceUpdated?.(id!, result.revision));
       return workspaceReply(200, result);
     }],
 
@@ -164,6 +176,7 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), revocation
       if (!isUuid(id!)) throw notFound('workspace');
       const refused = await store.deleteWorkspace({ uid, isAdmin }, id!, ifMatchRevision(req));
       if (refused) refuse(refused);
+      await runHook(id!, () => onWorkspaceDeleted?.(id!));
       return { status: 204 };
     }],
 

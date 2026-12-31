@@ -37,6 +37,8 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
   admin; how, and how to back up before an upgrade, is in `server/README.md`. The backup through the
   org's Cloud Run job and the revocation against a real Realtime Database are untried. An editor who
   signs in only with GitHub is not matched until Firebase has verified their address (#63).
+- **#56 part 1 is the server side:** the API publishes `workspaceRev/{id}`, and
+  `firebase/fg-labs-mappainter.database.rules.json` and `firebase.json` exist. Nothing is deployed.
 - The live backend is still the `mcmappainter` Firebase project, and images are still committed to
   `images/`.
 - Still deployed at https://fairground-kyle.github.io/ks-mappainter/. Pages now publishes the
@@ -47,12 +49,14 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
 ## What comes next
 
 - **#53** — provision the `fairground-labs` sandbox. No longer waits on #52.
-- **#56** — live presence. Implement `LivePresence` from `src/storage/types.ts`; the API adapter's
-  is empty. On the server, pass `onWorkspaceUpdated` to `createApp` in `server/src/main.ts` to raise
-  `workspaceRev/{id}`; in the app, call the adapter's `store.refresh(id)` when it moves. Until then
-  an open tab sees a collaborator's change only after its own save is refused. The Firebase adapter
-  also leaves the old presence listener running after "Make a copy…"; replacing it fixes that.
-  Set `LIVE_DATABASE_URL` on the API too, or removing an editor leaves their open session alone.
+- **#56 part 2** — live presence in the app. Implement `LivePresence` from `src/storage/types.ts`;
+  the API adapter's is empty. Pass `baseUrl: `${config.baseUrl}/api`` to `createLiveApi`. Listen to
+  `workspaceRev/{id}` and call the adapter's `store.refresh(id)` whenever it moves (it is not the
+  revision number; null means deleted).
+  Until then an open tab sees a collaborator's change only after its own save is refused. The
+  Firebase adapter also leaves the old presence listener running after "Make a copy…"; replacing it
+  fixes that. It needs `@fairground-co/live` in the root package, so it waits for #57. Set
+  `LIVE_DATABASE_URL` on the API when the instance exists (#53).
 - **#57** — migrate the data and images, cut over, retire the old project. Old `ws_…` ids need new
   UUIDs, and a migrated workspace with no `owner_uid` can be deleted only by an admin.
 - **#48** — the README still describes a token flow the app does not have.

@@ -1,7 +1,7 @@
 import { releaseStatus } from '@fairground-co/db-kit';
 import { upgrade, reopen, verify } from '@fairground-co/db-kit/migrate';
 import { createRlsHarness } from '@fairground-co/db-kit/testing';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -107,6 +107,23 @@ describe('the configured backup', () => {
     expect(await run('echo working; echo "$BACKUP_DATABASE@$BACKUP_SCHEMA_RELEASE@$BACKUP_DRAINED_AT"')).toBe('mp@2026-12-31@1970-01-01T00:00:00.000Z');
     expect(await run('true')).toBe(''); // db-kit refuses a blank id
     await expect(run('echo id; exit 3')).rejects.toThrow('BACKUP_COMMAND failed (3)');
+  });
+
+  it.each(['pg_dump', 'pg_restore'])('leaves no file behind when %s fails', async (failing) => {
+    const bin = await mkdtemp(join(tmpdir(), 'mp-bin-'));
+    const directory = await mkdtemp(join(tmpdir(), 'mp-backup-'));
+    try {
+      // Stand-ins: pg_dump writes part of a file before either of them fails.
+      const dump = 'for a; do case $a in --file=*) echo partial > "${a#--file=}";; esac; done';
+      await writeFile(join(bin, 'pg_dump'), `#!/bin/sh\n${dump}\nexit ${failing === 'pg_dump' ? 1 : 0}\n`, { mode: 0o700 });
+      await writeFile(join(bin, 'pg_restore'), `#!/bin/sh\nexit ${failing === 'pg_restore' ? 1 : 0}\n`, { mode: 0o700 });
+      const backup = backupFromEnv({ PATH: `${bin}:/usr/bin:/bin`, DATABASE_URL: 'postgres:///mp', BACKUP_DIR: directory })!;
+      await expect(backup(context)).rejects.toThrow(`${failing}${failing === 'pg_restore' ? ' --list' : ''} failed (1)`);
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      await rm(bin, { recursive: true });
+      await rm(directory, { recursive: true });
+    }
   });
 
   it('dumps a real database as its migrator while it is closed', async () => {
