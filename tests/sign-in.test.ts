@@ -6,8 +6,12 @@ const env = vi.hoisted(() => {
   const elements = new Map<string, any>();
   const element = (): any => {
     const children = new Map<string, any>();
+    const classes = new Set<string>();
     return {
-      style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      style: { setProperty() {} }, classList: {
+        add: (c: string) => { classes.add(c); }, remove: (c: string) => { classes.delete(c); }, contains: (c: string) => classes.has(c),
+        toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); },
+      },
       value: '', textContent: '', innerHTML: '', disabled: false, checked: false,
       getContext: () => ({}), addEventListener() {}, removeAttribute() {}, appendChild() {},
       querySelector: (s: string) => children.get(s) ?? children.set(s, element()).get(s),
@@ -45,6 +49,8 @@ vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js', () => {
 const api = vi.hoisted(() => ({
   /** Whether the signed-in person is on the editor list. */
   canWrite: true,
+  /** Why not, when they are not. */
+  reason: undefined as string | undefined,
   /** Holds back the answer about access. */
   accessGate: null as null | Promise<void>,
   isAdmin: false,
@@ -62,7 +68,7 @@ const fakeFetch = async (path: string, init: any) => {
   if (path.startsWith('/api/workspaces/')) return Response.json({ workspace: api.workspace });
   if (api.offline) throw new Error('offline');
   if (path === '/api/me') {
-    const answer = { signedIn: true, isGuest: false, canWrite: api.canWrite, isAdmin: api.isAdmin, role: null };
+    const answer = { signedIn: true, isGuest: false, canWrite: api.canWrite, isAdmin: api.isAdmin, role: null, ...(!api.canWrite && { reason: api.reason }) };
     await api.accessGate;
     return Response.json(answer);
   }
@@ -287,7 +293,7 @@ describe('sign-in against mappainter-api', () => {
     const errors = vi.spyOn(console, 'warn');
     beforeAll(async () => {
       errors.mockClear();
-      api.canWrite = false;
+      api.canWrite = false; api.reason = 'not_listed';
       await signInAs(null);
       await signInAs(firebaseUser('google.com', 'stranger', 'Stray <b>'));
     });
@@ -317,19 +323,52 @@ describe('sign-in against mappainter-api', () => {
       expect(signInChoices()).toBe('an account on the editor list');
     });
 
+    it('is told why without having to open the panel, and can close it', () => {
+      expect(env.$('authOverlay').classList.contains('show')).toBe(true);
+      expect(env.$('connLabel').textContent).toBe('Stray <b> · view-only');
+      expect(env.$('conn').title).toContain('view-only');
+      env.$('authClose').onclick();
+      expect(env.$('authOverlay').classList.contains('show')).toBe(false);
+    });
+
     it('is told why, and can sign out', () => {
       updateAuthOverlay();
       expect(env.$('authTitle').textContent).toBe('View-only account');
-      expect(env.$('authMsg').innerHTML).toContain('not on the editor list');
+      expect(env.$('authMsg').innerHTML).toContain('email address is not on the editor list');
+      expect(env.$('authMsg').innerHTML).not.toMatch(/verif|GitHub/);
       expect(env.$('authMsg').innerHTML).not.toContain('Stray');
       expect(env.$('authMsg').querySelector('b').textContent).toBe('Stray <b>');
       expect(['authGoogle', 'authGithub', 'authGuest', 'authSignout'].map(id => env.$(id).style.display)).toEqual(['none', 'none', 'none', '']);
+    });
+
+    it('is told what to do for how they signed in', async () => {
+      const told = async (provider: string, reason: string | undefined) => {
+        api.reason = reason;
+        await signInAs(null);
+        expect(session.viewOnlyReason).toBeNull();
+        await signInAs(firebaseUser(provider, 'stranger', 'Stray <b>'));
+        return env.$('authMsg').innerHTML;
+      };
+      for (const reason of ['unverified_email', 'not_listed', undefined]) {
+        const github = await told('github.com', reason);
+        expect(github).toContain('sign in with Google');
+        expect(github).toContain('ask an admin to add your GitHub ID');
+        expect(env.$('authOverlay').classList.contains('show')).toBe(true);
+        expect(env.$('connLabel').textContent).toBe('old-github-login · view-only');
+      }
+      expect(await told('google.com', 'unverified_email')).toContain('its email address is not verified');
+      for (const reason of ['not_listed', undefined, 'something new']) {
+        expect(await told('google.com', reason)).not.toContain('verif');
+      }
+      expect(session.viewOnlyReason).toBeNull(); // a reason this build does not know
     });
 
     it('can write after an admin adds them and they sign in again', async () => {
       api.canWrite = true;
       await signInAs(firebaseUser('google.com', 'stranger', 'Stray <b>'));
       expect(session.role).toBe('writer');
+      expect(env.$('authOverlay').classList.contains('show')).toBe(false);
+      expect(env.$('connLabel').textContent).toBe('Stray <b>');
       expect(api.requests).toContain('GET /api/profile stranger');
       delete api.profiles.stranger;
     });

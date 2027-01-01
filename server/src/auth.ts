@@ -1,12 +1,14 @@
 import { normalizeEmail } from './email.ts';
 import { HttpError } from './http.ts';
+import { githubPrincipal } from './principal.ts';
 
 /** The part of a verified Firebase ID token this API reads. */
 export interface DecodedToken {
   uid: string;
   email?: string | undefined;
   email_verified?: boolean | undefined;
-  firebase: { sign_in_provider: string; tenant?: string | undefined };
+  /** `identities` lists the ids of every linked provider, by provider, whichever one was used this time. */
+  firebase: { sign_in_provider: string; tenant?: string | undefined; identities?: Record<string, unknown> | undefined };
 }
 
 /** What this API uses of `firebase-admin/auth`, so tests can stand in for Google. */
@@ -23,7 +25,13 @@ export interface User {
   mayBeEditor: boolean;
   /** To look up in the allowlist. Null unless the provider is one of those and has verified it. */
   email: string | null;
+  /** `github:<numeric id>`, also to look up. Null unless this sign-in was with GitHub. */
+  githubId: string | null;
 }
+
+/** Every allowlist entry that would let this person in. */
+export const principalsOf = ({ email, githubId }: Pick<User, 'email' | 'githubId'>): string[] =>
+  [email, githubId].filter((p) => p !== null);
 
 export type Role = 'editor' | 'admin';
 /** What a caller may do here, read from the allowlist on every request that depends on it. */
@@ -35,6 +43,12 @@ export const accessOf = (role: Role | null): Access => ({ role, canWrite: role !
  * of signing in, including another app's custom token, is never matched to the allowlist.
  */
 const EDITOR_PROVIDERS = new Set(['google.com', 'github.com']);
+
+/** The GitHub user id that Firebase vouches for. Its format is one id in a list; anything else is not trusted. */
+function githubIdOf({ sign_in_provider: provider, identities }: DecodedToken['firebase']): string | null {
+  const ids = provider === 'github.com' ? identities?.['github.com'] : undefined;
+  return Array.isArray(ids) && ids.length === 1 ? githubPrincipal(ids[0]) : null;
+}
 
 /** Codes that blame the token. Anything else is a fault of ours, not a sign-out. */
 const BAD_TOKEN = new Set(['auth/argument-error', 'auth/id-token-expired', 'auth/id-token-revoked', 'auth/invalid-id-token', 'auth/user-disabled']);
@@ -68,6 +82,7 @@ export async function authenticate(auth: AuthService, authorization: string | un
     isGuest: provider === 'anonymous',
     mayBeEditor,
     email: mayBeEditor && decoded.email_verified === true ? normalizeEmail(decoded.email) : null,
+    githubId: githubIdOf(decoded.firebase),
   };
 }
 
@@ -76,10 +91,17 @@ export function requireUser(user: User | null): User {
   return user;
 }
 
+export type ViewOnlyReason = 'unverified_email' | 'not_listed';
+/** Why someone signed in, and not a guest, is not matched to the allowlist. */
+export const viewOnlyReason = (user: User): ViewOnlyReason => (user.mayBeEditor && !user.email ? 'unverified_email' : 'not_listed');
+
 /** The refusal for someone signed in who may not write. */
 export function notAnEditor(user: User): HttpError {
   if (user.isGuest) return new HttpError(403, 'read_only', 'Guests are read-only. Sign in with Google or GitHub.');
-  return new HttpError(403, 'not_allowed', user.mayBeEditor && !user.email
-    ? 'This account is view-only: its email address is not verified, so it cannot be matched to the editor list.'
-    : 'This account is view-only: it is not on the editor list. Ask an admin to add it.');
+  const why = user.githubId
+    ? `its GitHub ID (${user.githubId}) is not on the editor list. Sign in with Google, or ask an admin to add that ID.`
+    : viewOnlyReason(user) === 'unverified_email'
+      ? 'its email address is not verified, so it cannot be matched to the editor list.'
+      : 'it is not on the editor list. Ask an admin to add it.';
+  return new HttpError(403, 'not_allowed', `This account is view-only: ${why}`);
 }

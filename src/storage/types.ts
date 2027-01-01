@@ -97,7 +97,13 @@ export interface LivePresence {
 }
 
 /** What `mappainter-api` lets the signed-in person do. */
-export interface Access { canWrite: boolean; isAdmin: boolean }
+export interface Access {
+  canWrite: boolean; isAdmin: boolean;
+  /** Why they may not write. */
+  reason?: ViewOnlyReason;
+}
+/** `unverified_email`: there is no verified address to look for on the editor list. GitHub sign-in gives none. */
+export type ViewOnlyReason = 'unverified_email' | 'not_listed';
 
 export interface AuthUser {
   uid: string; isAnonymous: boolean; displayName: string | null;

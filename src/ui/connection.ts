@@ -11,10 +11,14 @@ export function updateConn(): void {
   else if (connState === 'connecting') { cls = 'connecting'; txt = 'Connecting…'; tip = 'Connecting to the cloud…'; }
   else if (connState === 'error' || !cloud) { cls = 'err'; txt = 'Cloud offline'; tip = 'Could not reach the cloud — working locally. Your changes are NOT shared.'; }
   else if (session.wsId) { const n = Object.keys(session.peers).length; cls = 'live'; txt = n ? `Live · ${n + 1} online` : 'Live · just you'; tip = 'Connected to the shared workspace; edits and highlighted columns sync live.'; }
-  else { cls = 'ready'; txt = 'Cloud ready'; tip = 'Connected to the cloud. Open or save a workspace to start collaborating.'; }
+  else { cls = 'ready'; txt = 'Cloud ready'; tip = role === 'viewer' ? 'Connected to the cloud. Open a workspace to view it.' : 'Connected to the cloud. Open or save a workspace to start collaborating.'; }
+  if (role === 'viewer') tip += ' This account is view-only.';
   // identity in the badge: avatar + name when signed in, else status text
   el.className = 'conn ' + cls + (role === 'writer' && ghLogin ? ' id' : ''); // 'id' shows an avatar
-  $('connLabel').textContent = role === 'writer' ? accountLabel() : role === 'guest' ? 'Guest' : txt;
+  const name = accountLabel();
+  $('connLabel').textContent = role === 'writer' ? name
+    : role === 'viewer' ? (name ? name + ' · view-only' : 'View-only')
+    : role === 'guest' ? 'Guest' : txt;
   const av = $img('myAvatar');
   if (role === 'writer' && ghLogin) av.src = 'https://github.com/' + encodeURIComponent(ghLogin) + '.png?size=36';
   else av.removeAttribute('src');

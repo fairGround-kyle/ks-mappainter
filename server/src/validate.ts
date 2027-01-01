@@ -61,7 +61,7 @@ export const profilePatchBody = z.strictObject({
 });
 export type ProfilePatch = z.infer<typeof profilePatchBody>;
 
-/** One person on the allowlist. Their email address is in the path. */
+/** One person on the allowlist. Who it is, is in the path. */
 export const editorBody = z.strictObject({
   role: z.enum(['editor', 'admin']),
   note: text.trim().max(500).transform((s) => s || null).nullable().optional(),

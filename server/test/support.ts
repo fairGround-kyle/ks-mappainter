@@ -66,7 +66,7 @@ export async function createMigratedDatabase(): Promise<ScratchDatabase> {
   const db = await createScratchDatabase();
   try {
     await db.asMigrator(async (c) => { await upgrade(c, releaseConfig, { choices: { initialAdmins: ['root@example.com'] } }); await reopen(c, releaseConfig); });
-    await db.admin.query("INSERT INTO allowed_editors (email, role) SELECT u || '@example.com', 'editor' FROM unnest($1::text[]) AS u", [EDITORS]);
+    await db.admin.query("INSERT INTO allowed_editors (principal, role) SELECT u || '@example.com', 'editor' FROM unnest($1::text[]) AS u", [EDITORS]);
   } catch (error) {
     await db.drop();
     throw error;
@@ -75,18 +75,18 @@ export async function createMigratedDatabase(): Promise<ScratchDatabase> {
 }
 
 /**
- * Tokens are `<provider>:<uid>[:<tenant>[:<email>[:unverified]]]`. Without an address it is
- * `<uid>@example.com`, except for a guest, who has none.
+ * Tokens are `<provider>:<uid>[:<tenant>[:<email>[:[unverified][:<linked GitHub user id>]]]]`. Without
+ * an address it is `<uid>@example.com`, except for a guest, who has none.
  */
 export const fakeAuth: AuthService = {
   async verifyIdToken(token) {
     if (token === 'outage') throw Object.assign(new Error('Error fetching public keys for Google certs: '), { code: 'auth/argument-error' });
-    const [provider, uid, tenant, email, unverified] = token.split(':');
+    const [provider, uid, tenant, email, unverified, githubId] = token.split(':');
     if (!uid) throw Object.assign(new Error('Decoding Firebase ID token failed'), { code: 'auth/argument-error' });
     return {
       uid,
       ...(provider !== 'anonymous' && { email: email || `${uid}@example.com`, email_verified: !unverified }),
-      firebase: { sign_in_provider: provider!, tenant: tenant || undefined },
+      firebase: { sign_in_provider: provider!, tenant: tenant || undefined, ...(githubId && { identities: { 'github.com': [githubId] } }) },
     };
   },
   createCustomToken: async (uid, claims) => JSON.stringify({ uid, claims }),
@@ -124,6 +124,9 @@ export const project = {
   name: 'Sunset', imageId: null, mapsW: 12, mapsH: 6, fit: 'cover', algo: 'ordered', startX: -26176, startY: 6208, colSize: 1.15,
   prefs: { 1: { order: ['Slime Block', 'Grass Block'], excl: ['Grass Block'] } }, done: ['0,0', '1,0'], skip: ['2,3'],
 };
+
+/** A GitHub sign-in as Firebase reports it: the address is not verified, but the GitHub user id is known. */
+export const viaGitHub = (uid: string, githubId: number) => `github.com:${uid}:::unverified:${githubId}`;
 
 /** A real 1×1 PNG. */
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
