@@ -15,6 +15,13 @@
       "when": 1798738697416,
       "tag": "0001_allowlist",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798763997602,
+      "tag": "0002_github_allowlist",
+      "breakpoints": true
     }
   ]
 }

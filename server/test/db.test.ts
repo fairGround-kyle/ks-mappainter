@@ -35,8 +35,8 @@ describe('migrations', () => {
   });
 });
 
-describe('upgrading a database in use from 0000_init to 0001_allowlist', () => {
-  const [first, second] = config.releases.map((r) => r.release);
+describe('upgrading a database in use, one release at a time', () => {
+  const [first, second, third] = config.releases.map((r) => r.release);
   const choices = { initialAdmins: ['Kit@Example.com', 'kit@example.com'] };
   let db: ScratchDatabase;
   beforeAll(async () => {
@@ -52,6 +52,9 @@ describe('upgrading a database in use from 0000_init to 0001_allowlist', () => {
     for (const initialAdmins of ['kit@example.com', ['kit'], [7], ['\u212Ait@example.com']]) {
       await expect(db.asMigrator((c) => upgrade(c, { ...config, backup }, { choices: { initialAdmins } }))).rejects.toThrow(/initialAdmins/);
     }
+    for (const initialGithubAdmins of ['github:1', [1], ['1'], ['octocat'], ['github:01'], ['kit@example.com']]) {
+      await expect(db.asMigrator((c) => upgrade(c, { ...config, backup }, { choices: { initialGithubAdmins } }))).rejects.toThrow(/initialGithubAdmins/);
+    }
     expect(backup).not.toHaveBeenCalled();
     const { rows } = await db.admin.query('SELECT schema_release, state FROM db_kit.release_record');
     expect(rows).toEqual([{ schema_release: first, state: 'open' }]);
@@ -66,15 +69,39 @@ describe('upgrading a database in use from 0000_init to 0001_allowlist', () => {
       expect((await db.admin.query('SELECT state FROM db_kit.release_record')).rows).toEqual([{ state: 'upgrading' }]);
       return 'backup-1';
     });
-    const result = await db.asMigrator((c) => upgrade(c, { ...config, backup }, { choices }));
+    const result = await db.asMigrator((c) => upgrade(c, { ...config, backup }, { choices, to: second! }));
     expect(result).toMatchObject({ backupId: 'backup-1', appliedMigrations: ['0001_allowlist'], toRelease: second });
     expect(backup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ product: 'mappainter', schemaRelease: first, targetRelease: second }));
+
+    await db.asMigrator(async (c) => { await reopen(c, config); await verify(c, config); });
+    // This build's API waits for the last release.
+    expect((await releaseStatus(db.apiPool, serverRelease)).status).not.toBe('ready');
+    expect((await db.admin.query('SELECT email, role, uid FROM allowed_editors')).rows).toEqual([{ email: 'kit@example.com', role: 'admin', uid: null }]);
+  });
+
+  it('is refused before closing while the list has an address the new check would not take', async () => {
+    await db.admin.query("INSERT INTO allowed_editors (email, role, uid, note) VALUES ('sam@example.com', 'editor', 'sam', 'Builder'), ('b\u00fcilder@example.com', 'editor', NULL, NULL)");
+    const backup = vi.fn(() => 'never');
+    await expect(db.asMigrator((c) => upgrade(c, { ...config, backup }))).rejects.toThrow(/not plain ASCII.*b\u00fcilder@example\.com/);
+    expect(backup).not.toHaveBeenCalled();
+    expect((await db.admin.query('SELECT schema_release, state FROM db_kit.release_record')).rows).toEqual([{ schema_release: second, state: 'open' }]);
+    await db.admin.query("DELETE FROM allowed_editors WHERE email LIKE 'b%'");
+  });
+
+  it('then keeps every entry as it was and adds the first GitHub admins', async () => {
+    const before = (await db.admin.query('SELECT * FROM allowed_editors ORDER BY email')).rows;
+    const backup = vi.fn(() => 'backup-2');
+    const result = await db.asMigrator((c) => upgrade(c, { ...config, backup }, { choices: { ...choices, initialGithubAdmins: ['GitHub:251620625', 'github:251620625'] } }));
+    expect(result).toMatchObject({ backupId: 'backup-2', appliedMigrations: ['0002_github_allowlist'], toRelease: third });
+    expect(backup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ schemaRelease: second, targetRelease: third }));
 
     await db.asMigrator(async (c) => { await reopen(c, config); await verify(c, config); });
     expect(await releaseStatus(db.apiPool, serverRelease)).toMatchObject({ status: 'ready' });
     const store = createStore(db.apiPool);
     expect(await store.listWorkspaces()).toMatchObject([{ name: 'Old' }]);
-    expect(await store.listEditors()).toMatchObject([{ email: 'kit@example.com', role: 'admin', uid: null }]);
+    const [github, ...kept] = (await db.admin.query('SELECT * FROM allowed_editors ORDER BY principal')).rows;
+    expect(github).toMatchObject({ principal: 'github:251620625', role: 'admin', uid: null });
+    expect(kept).toEqual(before.map(({ email, ...rest }) => ({ principal: email, ...rest })));
   });
 
   it('gives the API the list to change, the read-only role to read, and the pipeline nothing', async () => {
@@ -84,12 +111,14 @@ describe('upgrading a database in use from 0000_init to 0001_allowlist', () => {
     expect(rows).toEqual([{ role: 'api', may: 'DELETE,INSERT,SELECT,UPDATE' }, { role: 'ro', may: 'SELECT' }]);
   });
 
-  it('accepts only a lowercase address and a known role', async () => {
-    const add = (email: string, role = 'editor') => db.apiPool.query('INSERT INTO allowed_editors (email, role) VALUES ($1, $2)', [email, role]);
-    for (const bad of ['', ' ', 'Kit2@example.com', 'kit2', '@', 'a b@example.com', ' kit2@example.com']) {
-      await expect(add(bad), bad).rejects.toMatchObject({ code: '23514' });
+  it('accepts only a lowercase ASCII address or a GitHub user id, and a known role', async () => {
+    const add = (principal: string, role = 'editor') => db.apiPool.query('INSERT INTO allowed_editors (principal, role) VALUES ($1, $2)', [principal, role]);
+    for (const bad of ['', ' ', 'Kit2@example.com', 'kit2', '@', 'a@b@c', 'a b@example.com', ' kit2@example.com', 'kit2@example.com\n', 'b\u00fcilder@example.com', 'kit\u00a02@example.com', '\u0131@example.com',
+      `${'a'.repeat(250)}@b.cd`, 'github:', 'github:0', 'github:012', 'github:octocat', 'GitHub:12', 'github:12 ', 'github:12\n', 'github:\u0661', `github:${'9'.repeat(21)}`, '12']) {
+      await expect(add(bad), JSON.stringify(bad)).rejects.toMatchObject({ code: '23514' });
     }
     await expect(add('kit2@example.com', 'owner')).rejects.toMatchObject({ code: '23514' });
+    for (const good of ["!o'kit+2{~}@example.com", 'github:1', `github:${'9'.repeat(20)}`]) await add(good);
   });
 });
 

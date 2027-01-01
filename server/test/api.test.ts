@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryBlobStore } from '../src/blobs.ts';
 import { publishWorkspaceRevision, removeWorkspaceRevision, type RevisionDatabase } from '../src/live.ts';
-import { ADMIN, ALEX, createMigratedDatabase, GUEST, PNG, project, SAM, startApp, STRANGER, type ScratchDatabase } from './support.ts';
+import { ADMIN, ALEX, createMigratedDatabase, GUEST, PNG, project, SAM, startApp, STRANGER, viaGitHub, type ScratchDatabase } from './support.ts';
 
 let db: ScratchDatabase;
 let app: Awaited<ReturnType<typeof startApp>>;
@@ -212,7 +212,9 @@ describe('sign-in', () => {
     const nothing = { canWrite: false, isAdmin: false, role: null };
     expect(await me()).toEqual({ signedIn: false, isGuest: false, ...nothing });
     expect(await me(GUEST)).toEqual({ signedIn: true, isGuest: true, ...nothing });
-    for (const as of [STRANGER, 'google.com:alex:::unverified', 'custom:alex']) expect(await me(as), as).toEqual({ signedIn: true, isGuest: false, ...nothing });
+    for (const [as, reason] of [
+      [STRANGER, 'not_listed'], ['custom:alex', 'not_listed'], ['google.com:alex:::unverified', 'unverified_email'], [viaGitHub('alex', 404), 'unverified_email'],
+    ] as const) expect(await me(as), as).toEqual({ signedIn: true, isGuest: false, ...nothing, reason });
     expect(await me(ALEX)).toEqual({ signedIn: true, isGuest: false, canWrite: true, isAdmin: false, role: 'editor' });
     for (const as of [ADMIN, 'google.com:boss', 'github.com:boss:::unverified']) {
       expect(await me(as), as).toEqual({ signedIn: true, isGuest: false, canWrite: true, isAdmin: true, role: 'admin' });
@@ -392,7 +394,7 @@ describe('live sessions', () => {
 
 describe('the editor allowlist', () => {
   const editor = (method: string, email: string, body?: object, as = ADMIN, to = app) => to.call(method, `/api/editors/${encodeURIComponent(email)}`, { as, body });
-  const uidOf = async (email: string) => (await db.admin.query('SELECT uid FROM allowed_editors WHERE email = $1', [email])).rows[0]?.uid;
+  const uidOf = async (email: string) => (await db.admin.query('SELECT uid FROM allowed_editors WHERE principal = $1', [email])).rows[0]?.uid;
 
   it('is seen and changed only by an admin', async () => {
     for (const [as, status, error] of [[undefined, 401, 'sign_in_required'], [GUEST, 403, 'read_only'], [STRANGER, 403, 'not_allowed'], [ALEX, 403, 'not_admin']] as const) {
@@ -401,7 +403,7 @@ describe('the editor allowlist', () => {
       expect((await app.call('DELETE', '/api/editors/sam@example.com', { as })).status).toBe(status);
     }
     expect(await uidOf('stranger@example.com')).toBeUndefined();
-    expect((await app.call('GET', '/api/editors', { as: 'google.com:boss' })).body.editors).toContainEqual(expect.objectContaining({ email: 'sam@example.com', role: 'editor' }));
+    expect((await app.call('GET', '/api/editors', { as: 'google.com:boss' })).body.editors).toContainEqual(expect.objectContaining({ principal: 'sam@example.com', role: 'editor' }));
   });
 
   it('adds, changes and removes someone, with effect on their next request', async () => {
@@ -409,20 +411,22 @@ describe('the editor allowlist', () => {
     const canWrite = async () => (await app.call('GET', '/api/me', { as: pat })).body.canWrite;
     expect(await canWrite()).toBe(false);
     expect(await editor('PUT', 'Pat@Example.com', { role: 'editor', note: ' Builder ' }))
-      .toMatchObject({ status: 201, body: { editor: { email: 'pat@example.com', role: 'editor', note: 'Builder', uid: null } } });
+      .toMatchObject({ status: 201, body: { editor: { principal: 'pat@example.com', role: 'editor', note: 'Builder', uid: null } } });
     expect(await canWrite()).toBe(true);
     expect(await uidOf('pat@example.com')).toBe('pat');
     expect(await editor('PUT', 'pat@example.com', { role: 'admin' })).toMatchObject({ status: 200, body: { editor: { role: 'admin', note: 'Builder', uid: 'pat' } } });
     expect((await app.call('GET', '/api/editors', { as: pat })).status).toBe(200);
     expect((await editor('PUT', 'pat@example.com', { role: 'editor', note: null })).body.editor).toMatchObject({ role: 'editor', note: null });
-    expect(await editor('DELETE', 'pat@example.com')).toMatchObject({ status: 200, body: { editor: { email: 'pat@example.com' }, liveSessions: 'until_expiry' } });
+    expect(await editor('DELETE', 'pat@example.com')).toMatchObject({ status: 200, body: { editor: { principal: 'pat@example.com' }, liveSessions: 'until_expiry' } });
     expect(await canWrite()).toBe(false);
     expect((await app.call('POST', '/api/workspaces', { as: pat, body: project })).status).toBe(403);
     expect((await editor('DELETE', 'pat@example.com')).status).toBe(404);
   });
 
   it('refuses what is not an address, or not a known role', async () => {
-    for (const bad of ['pat', '@', 'a b@example.com', 'p\u212A@example.com']) expect((await editor('PUT', bad, { role: 'editor' })).status, bad).toBe(422);
+    for (const bad of ['pat', '@', 'a b@example.com', 'p\u212A@example.com', 'github:', 'github:octocat', 'github:0', 'github:042', 'github:-4', 'github:4\0', `github:1${'0'.repeat(20)}`, 'gitlab:42', '42']) {
+      expect(await editor('PUT', bad, { role: 'editor' }), bad).toMatchObject({ status: 422, body: { error: 'invalid_principal' } });
+    }
     expect((await app.call('DELETE', '/api/editors/%E0%A4%A', { as: ADMIN })).status).toBe(422);
     for (const bad of [{}, { role: 'owner' }, { role: 'editor', uid: 'x' }]) expect((await editor('PUT', 'pat@example.com', bad)).status).toBe(422);
   });
@@ -439,13 +443,97 @@ describe('the editor allowlist', () => {
   it('lets only one of two admins removing each other succeed', async () => {
     for (let i = 0; i < 5; i++) {
       expect((await editor('PUT', 'kim@example.com', { role: 'admin' })).status).toBeLessThan(300);
-      await db.admin.query("INSERT INTO allowed_editors (email, role) VALUES ('root@example.com', 'admin') ON CONFLICT DO NOTHING");
+      await db.admin.query("INSERT INTO allowed_editors (principal, role) VALUES ('root@example.com', 'admin') ON CONFLICT DO NOTHING");
       await Promise.all([editor('DELETE', 'root@example.com', undefined, 'google.com:kim'), editor('DELETE', 'kim@example.com')]);
-      const { rows } = await db.admin.query("SELECT email FROM allowed_editors WHERE role = 'admin'");
+      const { rows } = await db.admin.query("SELECT principal FROM allowed_editors WHERE role = 'admin'");
       expect(rows).toHaveLength(1);
-      await db.admin.query("INSERT INTO allowed_editors (email, role) VALUES ('root@example.com', 'admin') ON CONFLICT DO NOTHING");
-      await db.admin.query("DELETE FROM allowed_editors WHERE email = 'kim@example.com'");
+      await db.admin.query("INSERT INTO allowed_editors (principal, role) VALUES ('root@example.com', 'admin') ON CONFLICT DO NOTHING");
+      await db.admin.query("DELETE FROM allowed_editors WHERE principal = 'kim@example.com'");
     }
+  });
+
+  describe('by GitHub user id', () => {
+    const HUB = 'github:251620625', hub = viaGitHub('hub', 251620625);
+    const remove = (...principals: string[]) => db.admin.query('DELETE FROM allowed_editors WHERE principal = ANY($1)', [principals]);
+    afterEach(() => remove(HUB, 'github:7', 'hub@example.com', 'pat@example.com'));
+
+    it('lets in someone whose address GitHub did not verify, as an editor and as an admin', async () => {
+      const { id } = await create();
+      const session = () => app.call('POST', `/api/live/workspace/${id}/session`, { as: hub });
+      expect(await app.call('POST', '/api/workspaces', { as: hub, body: project }))
+        .toMatchObject({ status: 403, body: { error: 'not_allowed', message: expect.stringContaining(HUB) } });
+      expect((await session()).status).toBe(403);
+
+      expect(await editor('PUT', 'GitHub:251620625', { role: 'editor' })).toMatchObject({ status: 201, body: { editor: { principal: HUB, uid: null } } });
+      expect((await app.call('POST', '/api/workspaces', { as: hub, body: project })).status).toBe(201);
+      expect((await session()).body.mode).toBe('w');
+      expect(await uidOf(HUB)).toBe('hub');
+      expect((await app.call('GET', '/api/editors', { as: hub })).status).toBe(403);
+
+      // The colon may come unescaped too.
+      expect((await app.call('PUT', `/api/editors/${HUB}`, { as: ADMIN, body: { role: 'admin' } })).status).toBe(200);
+      expect((await app.call('GET', '/api/editors', { as: hub })).body.editors).toContainEqual(expect.objectContaining({ principal: HUB, role: 'admin' }));
+    });
+
+    it('lets in nobody else', async () => {
+      await editor('PUT', HUB, { role: 'editor' });
+      for (const as of [
+        viaGitHub('hub', 25162062), viaGitHub('hub', 2516206250), 'github.com:hub:::unverified',
+        // The id is linked to the account, but this sign-in was with something else.
+        'google.com:hub:::unverified:251620625', 'google.com:hub::::251620625', 'custom:hub::::251620625', 'microsoft.com:hub::::251620625', 'anonymous:hub::::251620625',
+      ]) expect((await app.call('POST', '/api/workspaces', { as, body: project })).status, as).toBe(403);
+      expect((await app.call('POST', '/api/workspaces', { as: 'github.com:hub:tenant1::unverified:251620625', body: project })).status).toBe(401);
+      expect(await uidOf(HUB)).toBeNull();
+    });
+
+    it('gives the higher role when both the address and the id are listed, and marks both', async () => {
+      const both = 'github.com:hub::::251620625';
+      for (const [byEmail, byId] of [['editor', 'admin'], ['admin', 'editor']] as const) {
+        await editor('PUT', 'hub@example.com', { role: byEmail });
+        await editor('PUT', HUB, { role: byId });
+        expect((await app.call('GET', '/api/me', { as: both })).body).toMatchObject({ role: 'admin', isAdmin: true });
+        expect([await uidOf('hub@example.com'), await uidOf(HUB)]).toEqual(['hub', 'hub']);
+        await remove(HUB, 'hub@example.com');
+      }
+    });
+
+    it('keeps an admin of either kind from shutting themselves out, and always keeps one', async () => {
+      await editor('PUT', HUB, { role: 'admin' });
+      expect(await editor('DELETE', HUB, undefined, hub)).toMatchObject({ status: 409, body: { error: 'own_access' } });
+      expect(await editor('PUT', HUB, { role: 'editor' }, hub)).toMatchObject({ status: 409, body: { error: 'own_access' } });
+      try {
+        expect((await editor('DELETE', 'root@example.com', undefined, hub)).status).toBe(200);
+        expect(await editor('DELETE', HUB, undefined, 'google.com:boss')).toMatchObject({ status: 409, body: { error: 'last_admin' } });
+        expect(await editor('PUT', HUB, { role: 'editor' }, 'google.com:boss')).toMatchObject({ status: 409, body: { error: 'last_admin' } });
+      } finally {
+        await db.admin.query("INSERT INTO allowed_editors (principal, role) VALUES ('root@example.com', 'admin') ON CONFLICT DO NOTHING");
+      }
+    });
+
+    it('lets only one of two admins of different kinds removing each other succeed', async () => {
+      for (let i = 0; i < 5; i++) {
+        await editor('PUT', HUB, { role: 'admin' });
+        await Promise.all([editor('DELETE', 'root@example.com', undefined, hub), editor('DELETE', HUB)]);
+        expect((await db.admin.query("SELECT principal FROM allowed_editors WHERE role = 'admin'")).rows).toHaveLength(1);
+        await db.admin.query("INSERT INTO allowed_editors (principal, role) VALUES ('root@example.com', 'admin') ON CONFLICT DO NOTHING");
+      }
+    });
+
+    it('never deadlocks a sign-in that marks two entries against changes to them', async () => {
+      const both = 'github.com:hub::::251620625';
+      for (let i = 0; i < 10; i++) {
+        // An editor that sorts after the admin it is changed with, and one that sorts before.
+        const [admin, plain] = i % 2 ? [HUB, 'hub@example.com'] : ['hub@example.com', HUB];
+        await editor('PUT', admin, { role: 'admin' });
+        await editor('PUT', plain, { role: 'editor' });
+        await db.admin.query('UPDATE allowed_editors SET uid = NULL');
+        const replies = await Promise.all([
+          app.call('GET', '/api/me', { as: both }), editor('PUT', plain, { role: 'editor', note: 'x' }), app.call('GET', '/api/me', { as: both }),
+        ]);
+        expect(replies.map((r) => r.status)).toEqual([200, 200, 200]);
+      }
+      expect(app.errors).toEqual([]);
+    });
   });
 
   describe('ending live sessions', () => {
@@ -472,7 +560,7 @@ describe('the editor allowlist', () => {
             async transaction() {
               if (failing) throw new Error('RTDB is down');
               // Another connection sees only what has been committed.
-              const { rows } = await db.admin.query("SELECT 1 FROM allowed_editors WHERE email = 'pat@example.com'");
+              const { rows } = await db.admin.query("SELECT 1 FROM allowed_editors WHERE principal = 'pat@example.com'");
               revoked.push({ path, stillListed: rows.length });
             },
           }),
@@ -488,6 +576,16 @@ describe('the editor allowlist', () => {
       expect((await editor('DELETE', 'pat@example.com', undefined, ADMIN, live)).body.liveSessions).toBe('ended');
       expect(revoked).toEqual([{ path: 'liveRevoked/mappainter/pat', stillListed: 0 }]);
       expect(await live.call('POST', `/api/live/workspace/${id}/session`, { as: 'google.com:pat' })).toMatchObject({ status: 403, body: { error: 'access_removed' } });
+    });
+
+    it('happens for someone listed by GitHub user id', async () => {
+      const { id } = await create();
+      const join = () => live.call('POST', `/api/live/workspace/${id}/session`, { as: viaGitHub('hub', 7) });
+      await editor('PUT', 'github:7', { role: 'editor' }, ADMIN, live);
+      expect((await join()).body.mode).toBe('w');
+      expect((await editor('DELETE', 'github:7', undefined, ADMIN, live)).body).toMatchObject({ editor: { principal: 'github:7', uid: 'hub' }, liveSessions: 'ended' });
+      expect(revoked).toMatchObject([{ path: 'liveRevoked/mappainter/hub' }]);
+      expect((await join()).status).toBe(403);
     });
 
     it('is not needed for someone who never came, nor after a refusal', async () => {

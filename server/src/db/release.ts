@@ -3,17 +3,38 @@ import { fileURLToPath } from 'node:url';
 import type { Queryable, ServerRelease } from '@fairground-co/db-kit';
 import type { ReleaseConfig, ReleaseStep } from '@fairground-co/db-kit/migrate';
 import { normalizeEmail } from '../email.ts';
+import { normalizePrincipal } from '../principal.ts';
 import { backupFromEnv } from './backup.ts';
 
-/** The optional `initialAdmins` choice: the first admins of the allowlist, by email address. */
-function initialAdmins({ initialAdmins: list }: Readonly<Record<string, unknown>>): string[] {
+type Choices = Readonly<Record<string, unknown>>;
+
+/** An optional choice that lists people, each in the form they are stored in. */
+function people(choices: Choices, name: string, what: string, normalize: (entry: unknown) => string | null): string[] {
+  const list = choices[name];
   if (list === undefined) return [];
-  if (!Array.isArray(list)) throw new Error('choices.initialAdmins must be a list of email addresses');
+  if (!Array.isArray(list)) throw new Error(`choices.${name} must be a list; each entry must be ${what}`);
   return [...new Set(list.map((entry, i) => {
-    const email = normalizeEmail(entry);
-    if (!email) throw new Error(`choices.initialAdmins[${i}] is not an email address`);
-    return email;
+    const principal = normalize(entry);
+    if (!principal) throw new Error(`choices.${name}[${i}] is not ${what}`);
+    return principal;
   }))];
+}
+
+/** `initialAdmins`: the first admins of the allowlist, by email address. */
+const initialAdmins = (choices: Choices) => people(choices, 'initialAdmins', 'an email address', normalizeEmail);
+
+/** `initialGithubAdmins`: more admins, by GitHub user id, for when the list learns to hold those. */
+const initialGithubAdmins = (choices: Choices) => people(choices, 'initialGithubAdmins', 'github:<numeric user id>', (entry) => {
+  const principal = normalizePrincipal(entry);
+  return principal?.includes('@') ? null : principal;
+});
+
+/** The API never stored an address with other characters, but the table allowed one. Say so before closing. */
+async function refuseNonAsciiEditors(tx: Queryable): Promise<void> {
+  const { rows: [table] } = await tx.query("SELECT to_regclass('public.allowed_editors') IS NOT NULL AS made");
+  if (!table?.made) return;
+  const { rows } = await tx.query("SELECT email FROM public.allowed_editors WHERE email !~ '^[!-?A-~]+@[!-?A-~]+$' ORDER BY email");
+  if (rows.length) throw new Error(`allowed_editors has addresses that are not plain ASCII; correct or remove them first: ${rows.map((r) => JSON.stringify(r.email)).join(', ')}`);
 }
 
 /** Every schema release, oldest first. Add a step here with each new migration. */
@@ -27,6 +48,20 @@ const steps: ReleaseStep[] = [
     async backfill(tx: Queryable, choices) {
       for (const email of initialAdmins(choices)) {
         await tx.query("INSERT INTO public.allowed_editors (email, role, note) VALUES ($1, 'admin', 'Added when the list was created')", [email]);
+      }
+    },
+  },
+  {
+    release: '2026-12-31.3',
+    migrations: ['0002_github_allowlist'],
+    notes: 'GitHub user ids on the editor allowlist',
+    async preflight(tx, choices) {
+      initialGithubAdmins(choices);
+      await refuseNonAsciiEditors(tx);
+    },
+    async backfill(tx: Queryable, choices) {
+      for (const principal of initialGithubAdmins(choices)) {
+        await tx.query("INSERT INTO public.allowed_editors (principal, role, note) VALUES ($1, 'admin', 'Added when GitHub IDs were allowed') ON CONFLICT DO NOTHING", [principal]);
       }
     },
   },

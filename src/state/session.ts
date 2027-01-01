@@ -1,4 +1,4 @@
-import type { CloudAdapter, Peers, WorkspaceSummary } from '../storage/types';
+import type { CloudAdapter, Peers, ViewOnlyReason, WorkspaceSummary } from '../storage/types';
 import type { SavedView } from './ui-settings';
 
 /**
@@ -22,6 +22,8 @@ export const session = {
   accountName: '',
   /** `mappainter-api` says this person may delete any workspace. */
   isAdmin: false,
+  /** For a viewer: why, if `mappainter-api` said. */
+  viewOnlyReason: null as ViewOnlyReason | null,
   uid: 'local-' + Math.random().toString(36).slice(2, 8),
   /** Distinct per tab, so several sessions of one account are separate cursors. */
   sessionId: Math.random().toString(36).slice(2, 10),

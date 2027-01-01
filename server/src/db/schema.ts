@@ -87,8 +87,8 @@ export const userProfiles = pgTable('user_profiles', {
  * in Firebase custom claims, which every fairground-labs app shares.
  */
 export const allowedEditors = pgTable('allowed_editors', {
-  /** As `normalizeEmail` (src/email.ts) returns it. */
-  email: text('email').primaryKey(),
+  /** An email address or `github:<numeric id>`, as `normalizePrincipal` (src/principal.ts) returns it. */
+  principal: text('principal').primaryKey(),
   role: text('role', { enum: ['editor', 'admin'] }).notNull(),
   /** The Firebase uid this person last used the API with, so that removing them can end their live sessions. */
   uid: text('uid'),
@@ -96,7 +96,8 @@ export const allowedEditors = pgTable('allowed_editors', {
   createdAt,
   updatedAt,
 }, (t) => [
-  check('allowed_editors_email_check', sql`${t.email} = lower(${t.email}) AND ${t.email} ~ '^[^[:space:]@]+@[^[:space:]@]+$' AND char_length(${t.email}) <= 254`),
+  // Printable ASCII only: [!-?A-~] is all of it but the space and "@".
+  check('allowed_editors_principal_check', sql`(${t.principal} ~ '^[!-?A-~]+@[!-?A-~]+$' AND char_length(${t.principal}) <= 254 AND ${t.principal} = lower(${t.principal})) OR ${t.principal} ~ '^github:[1-9][0-9]{0,19}$'`),
   check('allowed_editors_role_check', sql`${t.role} IN ('editor', 'admin')`),
   check('allowed_editors_uid_check', sql`${t.uid} <> ''`),
   check('allowed_editors_note_check', sql`char_length(${t.note}) <= 500`),

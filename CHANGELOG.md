@@ -8,6 +8,18 @@ is a **build number**, not a release: `deploy.yml` computes it from `git rev-lis
 HEAD` at deploy time. It moves on docs commits and cannot express a breaking change.
 Replacing it is #11.
 
+## 2026-12-31 — Editors by GitHub user id (#63)
+
+Applies only where the app uses `mappainter-api`; the live site is unchanged.
+
+- **An admin can add someone by GitHub user id**, as `github:<number>`, so people who sign in only with
+  GitHub can be editors. Email entries still work, and only for verified addresses.
+- **`/api/editors` entries have a `principal`** in place of `email`, and a path that is neither kind is
+  refused as `invalid_principal`.
+- **A view-only person is told why as soon as they sign in**, with advice for how they signed in, and the
+  header badge says "view-only". `GET /api/me` now gives the `reason`.
+- **Schema release `2026-12-31.3`** keeps existing entries, renames the column and accepts only plain ASCII.
+
 ## 2026-12-31 — Workspace revision ping and sandbox database rules (#56, part 1)
 
 Server and configuration only; nothing is deployed and the live site is unchanged.

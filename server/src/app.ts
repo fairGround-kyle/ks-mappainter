@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, RequestListener } from 'node:http';
 import { mapPgError, ReleaseFenceError, releaseStatus } from '@fairground-co/db-kit';
 import type pg from 'pg';
-import { accessOf, authenticate, notAnEditor, requireUser, type Access, type AuthService, type User } from './auth.ts';
+import { accessOf, authenticate, notAnEditor, principalsOf, requireUser, viewOnlyReason, type Access, type AuthService, type User } from './auth.ts';
 import type { BlobStore } from './blobs.ts';
 import { serverRelease } from './db/release.ts';
-import { normalizeEmail } from './email.ts';
 import { etag, HttpError, ifMatchRevision, readBody, readJson, type Reply } from './http.ts';
 import { inspectImage, MAX_IMAGE_BYTES, safeFilename } from './image-file.ts';
 import { createLiveSession, isLiveDocument, LIVE_APP, revokeLiveAccess, type RevocationDatabase } from './live.ts';
+import { normalizePrincipal } from './principal.ts';
 import { createStore, type EditorRefused, type Refused, type Workspace } from './store.ts';
 import { createWorkspaceBody, editorBody, isUuid, parse, profileBody, profilePatchBody, updateWorkspaceBody, type Profile } from './validate.ts';
 
@@ -39,12 +39,12 @@ type Handler = (context: Context) => Promise<Reply>;
 
 const EMPTY_PROFILE: Profile = { displayName: null, cursorColor: null, tpY: null, bookmarks: {}, views: {} };
 const notFound = (what: string) => new HttpError(404, 'not_found', `There is no such ${what}.`);
-function emailParam(raw: string): string {
+function principalParam(raw: string): string {
   let decoded: string | null = null;
   try { decoded = decodeURIComponent(raw); } catch { /* not valid percent-encoding */ }
-  const email = normalizeEmail(decoded);
-  if (!email) throw new HttpError(422, 'invalid_email', 'The path does not end in an email address.');
-  return email;
+  const principal = normalizePrincipal(decoded);
+  if (!principal) throw new HttpError(422, 'invalid_principal', 'The path must end in an email address or github:<numeric user id>.');
+  return principal;
 }
 const workspaceReply = (status: number, workspace: Workspace): Reply =>
   ({ status, headers: { ETag: etag(workspace.revision) }, body: { workspace } });
@@ -87,8 +87,9 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), revocation
 
   /** Read again for every request, never cached, so a removal takes effect at once. */
   async function resolveAccess(user: User): Promise<Access> {
-    const listed = user.email && await store.findRole(user.uid, user.email);
-    return accessOf(user.mayBeEditor && adminUids.has(user.uid) ? 'admin' : listed || null);
+    const principals = principalsOf(user);
+    const listed = principals.length ? await store.findRole(user.uid, principals) : null;
+    return accessOf(user.mayBeEditor && adminUids.has(user.uid) ? 'admin' : listed);
   }
   async function requireEditor(caller: User | null): Promise<User & Access> {
     const user = requireUser(caller);
@@ -233,26 +234,32 @@ export function createApp({ pool, auth, blobs, adminUids = new Set(), revocation
     }],
 
     // What the app needs to know about its user. Unlike the profile, anyone may ask.
-    ['GET', /^\/api\/me$/, async ({ user }) => ({
-      status: 200,
-      body: { signedIn: user !== null, isGuest: user?.isGuest ?? false, ...(user ? await resolveAccess(user) : accessOf(null)) },
-    })],
+    ['GET', /^\/api\/me$/, async ({ user }) => {
+      const access = user ? await resolveAccess(user) : accessOf(null);
+      return {
+        status: 200,
+        body: {
+          signedIn: user !== null, isGuest: user?.isGuest ?? false, ...access,
+          ...(user && !user.isGuest && !access.canWrite && { reason: viewOnlyReason(user) }),
+        },
+      };
+    }],
 
     ['GET', /^\/api\/editors$/, async ({ user }) => {
       await requireAdmin(user);
       return { status: 200, body: { editors: await store.listEditors() } };
     }],
 
-    ['PUT', /^\/api\/editors\/([^/]+)$/, async ({ req, user, params: [email] }) => {
+    ['PUT', /^\/api\/editors\/([^/]+)$/, async ({ req, user, params: [principal] }) => {
       const admin = await requireAdmin(user);
-      const result = await store.putEditor(admin, emailParam(email!), parse(editorBody, await readJson(req)));
+      const result = await store.putEditor(admin, principalParam(principal!), parse(editorBody, await readJson(req)));
       if ('refused' in result) refuseEditor(result);
       return { status: result.created ? 201 : 200, body: { editor: result.editor } };
     }],
 
-    ['DELETE', /^\/api\/editors\/([^/]+)$/, async ({ user, params: [email] }) => {
+    ['DELETE', /^\/api\/editors\/([^/]+)$/, async ({ user, params: [principal] }) => {
       const admin = await requireAdmin(user);
-      const removed = await store.removeEditor(admin, emailParam(email!));
+      const removed = await store.removeEditor(admin, principalParam(principal!));
       if ('refused' in removed) refuseEditor(removed);
       return { status: 200, body: { editor: removed, liveSessions: await endLiveSessions(removed.uid) } };
     }],

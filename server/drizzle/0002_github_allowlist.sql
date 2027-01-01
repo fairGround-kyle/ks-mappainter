@@ -1,0 +1,3 @@
+ALTER TABLE "allowed_editors" RENAME COLUMN "email" TO "principal";--> statement-breakpoint
+ALTER TABLE "allowed_editors" DROP CONSTRAINT "allowed_editors_email_check";--> statement-breakpoint
+ALTER TABLE "allowed_editors" ADD CONSTRAINT "allowed_editors_principal_check" CHECK (("allowed_editors"."principal" ~ '^[!-?A-~]+@[!-?A-~]+$' AND char_length("allowed_editors"."principal") <= 254 AND "allowed_editors"."principal" = lower("allowed_editors"."principal")) OR "allowed_editors"."principal" ~ '^github:[1-9][0-9]{0,19}$');

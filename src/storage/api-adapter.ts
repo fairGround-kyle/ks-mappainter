@@ -167,8 +167,11 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
     },
 
     async access(uid) {
-      const { canWrite, isAdmin } = await call('GET', '/api/me', { uid });
-      return { canWrite: canWrite === true, isAdmin: isAdmin === true };
+      const { canWrite, isAdmin, reason } = await call('GET', '/api/me', { uid });
+      return {
+        canWrite: canWrite === true, isAdmin: isAdmin === true,
+        ...((reason === 'unverified_email' || reason === 'not_listed') && { reason }),
+      };
     },
 
     profile: {

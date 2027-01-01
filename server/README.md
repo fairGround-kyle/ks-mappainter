@@ -22,8 +22,8 @@ skip, when there is no server. They also need `pg_dump` 18 on PATH. Each run mak
 | `GET /api/health`, `GET /api/version` | Health is 503 unless the database is open at this build's schema release. |
 | `GET, POST /api/workspaces` | A client may choose the `id`, a lowercase UUID. |
 | `GET, PUT, DELETE /api/workspaces/:id` | `PUT` replaces every project setting. It must name the revision it was based on, in `If-Match: "3"` or as `revision`: 428 without one, 409 with the current workspace if it is stale. `DELETE` is for the owner or an admin, and checks `If-Match` if it is sent. |
-| `GET /api/me` | `{ signedIn, isGuest, canWrite, isAdmin, role }` for the caller, with or without a token. `role` is `editor`, `admin` or null. |
-| `GET /api/editors`, `PUT, DELETE /api/editors/:email` | The allowlist, for admins only. `PUT` takes `{ "role": "editor" \| "admin", "note"?: "…" }`; leaving out `note` keeps it. `DELETE` also ends the person's live sessions, and says in `liveSessions` whether that is `ended`, `none` (they never used the API) or `until_expiry` (up to an hour). An admin cannot remove or demote themselves, nor the last admin on the list: 409. |
+| `GET /api/me` | `{ signedIn, isGuest, canWrite, isAdmin, role }` for the caller, with or without a token. `role` is `editor`, `admin` or null. Someone signed in, not a guest, who cannot write also gets a `reason`: `unverified_email` (no verified address to look up, which is usual with GitHub) or `not_listed`. |
+| `GET /api/editors`, `PUT, DELETE /api/editors/:principal` | The allowlist, for admins only. A principal is an email address or `github:<numeric user id>`. `PUT` takes `{ "role": "editor" \| "admin", "note"?: "…" }`; leaving out `note` keeps it. `DELETE` also ends the person's live sessions, and says in `liveSessions` whether that is `ended`, `none` (they never used the API) or `until_expiry` (up to an hour). An admin cannot remove or demote themselves, nor the last admin on the list: 409. |
 | `GET, POST /api/images` | `POST` takes the raw file, at most 10 MiB, and `?filename=`. |
 | `GET /api/images/:id/blob` | |
 | `GET, PUT, PATCH /api/profile` | Always the caller's own. `PUT` replaces all of it; `PATCH` changes only the fields and `bookmarks`/`views` entries it names (null removes an entry). `GET` also says `isAdmin` and `exists` (whether a profile has ever been written). |
@@ -37,13 +37,28 @@ have a profile, a person must sign in with Google or GitHub **and** be on the al
 workspaces and images. The refusals are 401 `sign_in_required`, 403 `read_only` for a guest and 403
 `not_allowed` for anyone else signed in. A token that is not valid gets 401.
 
-The allowlist is matched by email address, and only when the token says `email_verified`. **Firebase
-does not treat GitHub's addresses as verified**, so someone who has only ever signed in with GitHub is
-not matched until their address is verified in Firebase. Signing in with Google works at once.
+An entry on the allowlist is one of two things:
+
+- **An email address.** It is matched only when the token says `email_verified`. Firebase does not treat
+  GitHub's addresses as verified, so in practice this is for people who sign in with Google.
+- **`github:<id>`, a GitHub user id.** It is matched only when the person signed in with GitHub, against
+  the id in the verified token. It is the number, never the login: a login can be renamed, and then
+  taken by someone else.
+
+**To add someone who signs in with GitHub**, before or after their first visit, look up their id and
+add it as an admin:
+
+```sh
+gh api users/<login> --jq .id          # 583231
+curl -X PUT "$API/api/editors/github:583231" -H "Authorization: Bearer $ID_TOKEN" -d '{"role":"editor","note":"octocat"}'
+```
+
+Put the login in `note`, because the list cannot show it. A person may have both kinds of entry and gets
+the higher role. To shut them out, remove both.
 
 **The first admin.** Name them when the database is created (see below), or put a Firebase uid in
 `ADMIN_UIDS`: such a user is an admin whatever the list says, and can add others through
-`PUT /api/editors/:email`. Remove the uid again once the list has an admin. With neither, nobody can
+`PUT /api/editors/:principal`. Remove the uid again once the list has an admin. With neither, nobody can
 write.
 
 **Ending live sessions** when an editor is removed needs `LIVE_DATABASE_URL`, the URL of this app's
@@ -77,6 +92,8 @@ reopen`. Both take `DATABASE_URL` with the migrator's login.
 
 To name the first admins, give the upgrade that creates the allowlist (`2026-12-31.2`)
 `--choices=choices.json`, holding `{ "initialAdmins": ["name@example.com"] }`. Later upgrades ignore it.
+The upgrade to `2026-12-31.3` likewise takes `"initialGithubAdmins": ["github:583231"]`. A new database
+runs both, so one file may hold both lists.
 
 **Upgrading a database already in use needs a backup**, taken after the database closes. Set one of
 these; with neither, the upgrade is refused and nothing changes:

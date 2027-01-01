@@ -18,6 +18,18 @@ export function applyRoleUI(): void {
   $button('wsDelete').disabled = !canDeleteCurrent();
 }
 
+/** Why this viewer cannot write, and what would change that. Fixed text only: it is used as HTML. */
+function viewOnlyHelp(): string {
+  const toWrite = ' To create, edit and publish, ';
+  if (session.provider === 'github') {
+    return 'This account is view-only, because your GitHub account is not on the editor list.' + toWrite
+      + 'sign out and sign in with Google if an admin has added your email address, or ask an admin to add your GitHub ID.';
+  }
+  return session.viewOnlyReason === 'unverified_email'
+    ? 'This account is view-only, because its email address is not verified.' + toWrite + 'verify it, then sign in again.'
+    : 'This account is view-only, because its email address is not on the editor list.' + toWrite + 'ask an admin to add it.';
+}
+
 /** The sign-in / account panel adapts to the current role; opened from the badge. */
 export function updateAuthOverlay(): void {
   const { role } = session;
@@ -34,8 +46,7 @@ export function updateAuthOverlay(): void {
     gh.style.display = 'none'; guest.style.display = 'none'; so.style.display = ''; cl.style.display = '';
   } else if (role === 'viewer') {
     t.textContent = 'View-only account';
-    m.innerHTML = 'Signed in with ' + (session.provider === 'google' ? 'Google' : 'GitHub') + ' as <b></b>. This account is view-only, because it is not on the editor list.'
-      + ' To create, edit and publish, ask an admin to add your email address. It must be a verified one.';
+    m.innerHTML = 'Signed in with ' + (session.provider === 'google' ? 'Google' : 'GitHub') + ' as <b></b>. ' + viewOnlyHelp();
     m.querySelector('b')!.textContent = accountLabel();
     gh.style.display = 'none'; guest.style.display = 'none'; so.style.display = ''; cl.style.display = ''; cl.textContent = 'Close';
   } else if (role === 'guest') {

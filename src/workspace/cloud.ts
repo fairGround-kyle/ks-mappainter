@@ -56,6 +56,7 @@ export async function initCloud(): Promise<void> {
 function setUser(u: AuthUser | null): void {
   if (u?.uid !== session.uid) stopProfileSync();
   session.isAdmin = !!u?.access?.isAdmin;
+  session.viewOnlyReason = u?.access?.reason ?? null;
   if (!u) { session.role = null; session.provider = null; session.uid = 'local'; return; }
   session.uid = u.uid;
   session.role = u.isAnonymous ? 'guest' : u.access && !u.access.canWrite ? 'viewer' : 'writer';
@@ -69,7 +70,8 @@ function setUser(u: AuthUser | null): void {
 /** Reacts to sign-in / sign-out (cloud mode only). */
 async function onAuthChanged() {
   applyRoleUI(); updateAuthOverlay(); updateConn();
-  $('authOverlay').classList.toggle('show', !session.role); // need a choice: sign in or guest
+  // Open for a choice (sign in or guest), or to say why signing in did not let this person write.
+  $('authOverlay').classList.toggle('show', !session.role || session.role === 'viewer');
   if (session.role !== 'writer') stopProfileSync(); // the API refuses profile requests from a guest or viewer
   if (!session.role) return;
   if (session.role === 'writer') {

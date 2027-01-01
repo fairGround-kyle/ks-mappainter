@@ -2,6 +2,8 @@ import type { Bucket } from '@google-cloud/storage';
 import { describe, expect, it } from 'vitest';
 import { createGcsBlobStore } from '../src/blobs.ts';
 import { normalizeEmail } from '../src/email.ts';
+import { normalizePrincipal } from '../src/principal.ts';
+import { authenticate } from '../src/auth.ts';
 import { safeFilename } from '../src/image-file.ts';
 import { publishWorkspaceRevision, removeWorkspaceRevision, revokeLiveAccess, type RevisionDatabase, type RevocationDatabase } from '../src/live.ts';
 
@@ -113,4 +115,26 @@ it('normalizeEmail lowercases an address, and refuses one that could turn into a
   for (const bad of ['\u212Ayle@example.com', 'k\u0131m@example.com', 'kyle', '@example.com', 'a@b@c', 'a b@c.d', '', `${'a'.repeat(250)}@b.cd`, undefined, 7]) {
     expect(normalizeEmail(bad), String(bad)).toBeNull();
   }
+});
+
+it('normalizePrincipal takes an address or a numeric GitHub user id, and nothing in between', () => {
+  for (const [input, stored] of [[' Kyle@Example.COM ', 'kyle@example.com'], ['github:251620625', 'github:251620625'], [' GitHub:1 ', 'github:1'], [`github:${'9'.repeat(20)}`, `github:${'9'.repeat(20)}`]]) {
+    expect(normalizePrincipal(input)).toBe(stored);
+  }
+  for (const bad of ['github:', 'github:0', 'github:012', 'github:octocat', 'github:1.5', 'github:1 2', 'github:1\0', 'github:\u0661', 'g\u0131thub:1', `github:${'9'.repeat(21)}`, '251620625', 251620625, null, undefined]) {
+    expect(normalizePrincipal(bad), String(bad)).toBeNull();
+  }
+});
+
+it('authenticate reads a GitHub user id only from a GitHub sign-in, and only in the form Firebase gives it', async () => {
+  const githubId = async (sign_in_provider: string, identities?: Record<string, unknown>) => (await authenticate({
+    verifyIdToken: async () => ({ uid: 'u', email: 'u@example.com', email_verified: false, firebase: { sign_in_provider, identities } }),
+    createCustomToken: async () => '',
+  }, 'Bearer x'))!.githubId;
+  expect(await githubId('github.com', { 'github.com': ['42'], email: ['u@example.com'] })).toBe('github:42');
+  for (const provider of ['google.com', 'custom', 'anonymous', 'password']) expect(await githubId(provider, { 'github.com': ['42'] }), provider).toBeNull();
+  for (const bad of [undefined, null, '42', 42, [], [42], ['42', '43'], ['042'], ['octocat'], ['github:42'], { 0: '42', length: 1 }]) {
+    expect(await githubId('github.com', { 'github.com': bad }), JSON.stringify(bad)).toBeNull();
+  }
+  expect(await githubId('github.com')).toBeNull();
 });

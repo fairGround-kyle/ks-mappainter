@@ -35,8 +35,11 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
 - **#62 adds the editor allowlist** (`allowed_editors`): who may write in the API mode, checked on every
   request. A signed-in person who is not on it has the session role `viewer`. #53 has to name the first
   admin; how, and how to back up before an upgrade, is in `server/README.md`. The backup through the
-  org's Cloud Run job and the revocation against a real Realtime Database are untried. An editor who
-  signs in only with GitHub is not matched until Firebase has verified their address (#63).
+  org's Cloud Run job and the revocation against a real Realtime Database are untried.
+- **#63 lets the allowlist hold GitHub user ids** (`github:<number>`) beside email addresses, for editors
+  who sign in only with GitHub. Before the cutover (#57), look up each one's id and add it
+  (`server/README.md`). Not tried against a real Firebase GitHub sign-in yet: check on
+  `fairground-labs` that the token has `firebase.identities["github.com"]`.
 - **#56 part 1 is the server side:** the API publishes `workspaceRev/{id}`, and
   `firebase/fg-labs-mappainter.database.rules.json` and `firebase.json` exist. Nothing is deployed.
 - The live backend is still the `mcmappainter` Firebase project, and images are still committed to
