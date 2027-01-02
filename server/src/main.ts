@@ -35,7 +35,7 @@ function logError(error: unknown): void {
 
 const pool = new pg.Pool({
   connectionString: required('DATABASE_URL'),
-  max: 3,
+  max: 2, // the database allows 10 in all: deploy/cloud-run-api.yaml
   connectionTimeoutMillis: 5_000,
   // A schema upgrade waits up to 60 s for every open connection to end.
   idleTimeoutMillis: 10_000,
