@@ -1,49 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient, type ApiClient } from '../src/storage/api-adapter';
 import type { StoredWorkspace, WorkspaceDocument } from '../src/storage/types';
+import { FakeApi, IMAGE } from './fixtures';
 
-const IMAGE = '0198c0de-0000-7000-8000-000000000001';
 const doc: WorkspaceDocument = {
   name: 'Sunset', owner: 'alex', updatedAt: 1, imagePath: `${IMAGE}/sunset.png`, mapsW: 12, mapsH: 6, fit: 'cover', algo: 'ordered',
   startX: 16, startY: -32, colSize: 1.3, prefs: { 1: { excl: ['Grass Block'] } }, done: ['0,0'], skip: ['2,3'],
 };
-
-/** A small stand-in for mappainter-api, with its revision rules. */
-class FakeApi {
-  rows = new Map<string, any>();
-  requests: { method: string; path: string; headers: Record<string, string>; body: any }[] = [];
-  uid = 'alex';
-
-  fetch = async (input: any, init: any = {}): Promise<Response> => {
-    const path = String(input), { method, headers } = init;
-    const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
-    this.requests.push({ method, path, headers, body });
-    await Promise.resolve();
-    const reply = (status: number, value?: unknown) => new Response(value === undefined ? null : JSON.stringify(value), { status });
-    if (path === '/api/images') return reply(200, { images: [{ id: IMAGE, filename: 'sunset.png' }] });
-    if (path.startsWith('/api/images?')) return reply(201, { image: { id: IMAGE, filename: 'My_Map.png' } });
-    if (path === '/api/workspaces' && method === 'GET') return reply(200, { workspaces: [...this.rows.values()] });
-    const id = method === 'POST' ? body.id : path.split('/').pop()!;
-    const row = this.rows.get(id);
-    if (method === 'POST') return reply(201, { workspace: this.put(id, body) });
-    if (!row) return reply(404, { error: 'not_found', message: 'There is no such workspace.' });
-    if (method === 'DELETE') { this.rows.delete(id); return reply(204); }
-    if (method === 'PUT') {
-      if (headers['If-Match'] !== `"${row.revision}"`) return reply(409, { error: 'stale_revision', message: 'stale', workspace: row });
-      return reply(200, { workspace: this.put(id, body) });
-    }
-    return reply(200, { workspace: row });
-  };
-  put(id: string, body: any) {
-    const old = this.rows.get(id);
-    const row = {
-      ...body, id, imageName: body.imageId && 'sunset.png', revision: (old?.revision ?? 0) + 1,
-      ownerUid: old ? old.ownerUid : this.uid, updatedAt: '2026-12-31T00:00:00.000Z', createdAt: '2026-12-31T00:00:00.000Z',
-    };
-    this.rows.set(id, row);
-    return row;
-  }
-}
 
 let api: FakeApi, client: ApiClient;
 const connect = (over = {}) => createApiClient({
@@ -86,11 +49,55 @@ describe('workspace store', () => {
     await client.store.save('w', { ...doc, name: 'Mine again' }); // now based on theirs
     expect(api.rows.get('w')).toMatchObject({ name: 'Mine again', revision: 3 });
 
+    api.put('w', { ...api.rows.get('w'), name: 'By Sam again' });
     await client.store.refresh('w');
     expect(seen).toHaveLength(3);
     stop();
+    api.put('w', { ...api.rows.get('w'), name: 'And again' });
     await client.store.refresh('w');
     expect(seen).toHaveLength(3);
+  });
+
+  it('passes on only what this tab has not shown or saved', async () => {
+    const me = { uid: 'guest', login: '' };
+    client = connect({ identity: () => me });
+    api.put('w', { ...doc, imageId: IMAGE });
+    const seen: (StoredWorkspace | null)[] = [];
+    client.store.subscribe('w', d => seen.push(d));
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    await client.store.refresh('w');
+    await client.store.save('w', { ...doc, name: 'Mine' });
+    await client.store.refresh('w'); // the ping for that save
+    expect(seen).toHaveLength(1);
+
+    Object.assign(me, { uid: 'alex', login: 'Alex' }); // signed in: the same workspace, but now one's own
+    await client.store.refresh('w');
+    expect(seen.map(d => d?.owner)).toEqual(['another user', 'Alex']);
+    api.put('w', { ...api.rows.get('w'), done: ['5,5'] });
+    await client.store.refresh('w');
+    expect(seen[2]).toMatchObject({ name: 'Mine', done: ['5,5'] });
+
+    api.rows.delete('w');
+    await Promise.all([client.store.refresh('w'), client.store.refresh('w')]);
+    expect(seen.slice(3)).toEqual([null]);
+  });
+
+  it('does not bring back a workspace someone deleted', async () => {
+    await client.store.save('w', doc);
+    api.rows.delete('w');
+    const refreshing = client.store.refresh('w');
+    await expect(client.store.save('w', { ...doc, name: 'Late' })).rejects.toMatchObject({ status: 404 });
+    await refreshing;
+    expect(api.rows.size).toBe(0);
+  });
+
+  it('does not bring back a workspace this tab deleted', async () => {
+    await client.store.save('w', doc);
+    const removing = client.store.remove('w');
+    await expect(client.store.save('w', { ...doc, name: 'Late' })).rejects.toMatchObject({ status: 404 });
+    await removing;
+    expect(api.requests.map(r => r.method)).toEqual(['POST', 'DELETE']);
+    expect(api.rows.size).toBe(0);
   });
 
   it('removes, and reports refusals', async () => {

@@ -1,9 +1,9 @@
-import { REPO } from '../config';
 import { $, collist } from '../dom';
 import { guessMaps } from '../engine/fit';
 import { project, SAMPLE_PRESET } from '../state/project-settings';
 import { session } from '../state/session';
 import { applySavedView, ui } from '../state/ui-settings';
+import type { SharedImage } from '../storage/types';
 import { renderColumn } from '../ui/column-list';
 import { updateBmBtn } from '../ui/column-menus';
 import { syncProjectInputs } from '../ui/controls';
@@ -16,11 +16,35 @@ import { scheduleRender } from '../viewport/render';
  * How to set the project up around a newly loaded image:
  *  - new:    size the map from the image, clear progress, fit to screen
  *  - sample: like new, then the original app's exact settings (SAMPLE_PRESET)
- *  - keep:   the open workspace's image; keep its settings and restore the remembered view
+ *  - keep:   the open workspace's image; keep its settings. The first one after opening gets the remembered
+ *            view, or is fitted to the screen. A later one leaves the view alone.
  */
 export type LoadMode = 'new' | 'sample' | 'keep';
 
+/** Counts image loads, and openings and closings of a workspace. Each makes the loads before it out of date. */
+let latest = 0;
+/** The shared image on its way, so that a workspace update which arrives meanwhile does not load it twice. */
+let loading = '';
+export const isLoadingImage = (path: string) => loading === path;
+/** Whatever image is on its way must not be shown any more. */
+export function cancelImageLoad(): void { latest++; loading = ''; }
+/** For asking later whether anything has replaced or cancelled what is loading, or shown, now. */
+export function imageTurn(): () => boolean {
+  const turn = latest;
+  return () => turn === latest;
+}
+
+/** Give a workspace that was just opened its remembered view. Returns false if there is none to restore. */
+export function restoreView(): boolean {
+  const view = session.pendingView;
+  session.pendingView = null; session.fitOnOpen = false;
+  if (!view) return false;
+  applySavedView(ui, view); setZoom(ui.zoom); renderColumn(); scheduleRender();
+  return true;
+}
+
 export function loadFromSource(img: HTMLImageElement, mode: LoadMode): void {
+  cancelImageLoad();
   session.srcImage = img;
   if (mode !== 'keep') {
     project.mapsW = guessMaps(img.width); project.mapsH = guessMaps(img.height);
@@ -35,65 +59,41 @@ export function loadFromSource(img: HTMLImageElement, mode: LoadMode): void {
   if (mode === 'sample') {
     Object.assign(ui, SAMPLE_PRESET.ui); setZoom(ui.zoom);
     scheduleRender();
-  } else if (mode === 'keep' && session.pendingView) {
-    applySavedView(ui, session.pendingView); session.pendingView = null; // restore remembered view
-    setZoom(ui.zoom); renderColumn(); scheduleRender();
   } else {
-    setTimeout(fitToScreen, 0);
+    const fit = mode === 'new' || session.fitOnOpen;
+    if (!restoreView() && fit) setTimeout(fitToScreen, 0);
   }
 }
 
-/* ---- shared image library: the cloud adapter's, else the GitHub repo ---- */
-const contentsUrl = (path: string) => `https://api.github.com/repos/${REPO.owner}/${REPO.name}/contents/${path}`;
-const rawUrl = (path: string) => `https://raw.githubusercontent.com/${REPO.owner}/${REPO.name}/${REPO.branch}/${path}`;
-
-export async function listRepoImages(): Promise<{ path: string; name: string }[]> {
-  if (session.cloud?.images) return session.cloud.images.list();
-  const r = await fetch(`${contentsUrl(REPO.dir)}?ref=${REPO.branch}`);
-  if (r.status === 404) return [];
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const files: { type: string; path: string; name: string }[] = await r.json();
-  return files.filter(f => f.type === 'file' && /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name));
-}
+/* ---- shared image library: the cloud adapter's. Local mode has none. ---- */
+export const listRepoImages = async (): Promise<SharedImage[]> => session.cloud?.images.list() ?? [];
 
 export function loadRepoImage(path: string, mode: LoadMode, onLoaded?: () => void): void {
+  cancelImageLoad();
+  const failed = () => setWsStatus('Could not load shared image: ' + path);
+  const url = session.cloud?.images.url(path);
+  if (!url) { failed(); return; }
+  const wanted = imageTurn();
   const img = new Image(); img.crossOrigin = 'anonymous';
   img.onload = () => {
+    if (!wanted()) return;
     project.imagePath = path; session.imageName = path.split('/').pop()!;
     loadFromSource(img, mode);
     onLoaded?.();
   };
-  img.onerror = () => setWsStatus('Could not load shared image: ' + path);
-  img.src = session.cloud?.images?.url(path) ?? rawUrl(path);
+  img.onerror = () => { if (wanted()) { cancelImageLoad(); failed(); } };
+  loading = path;
+  img.src = url;
 }
-
-const blobToB64 = (blob: Blob) => new Promise<string>((res, rej) => {
-  const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob);
-});
 
 /** Add the just-loaded local image to the shared library, as the signed-in user. */
 export async function publishImage(blob: Blob, fileName: string): Promise<void> {
-  const library = session.cloud?.images;
-  if (library) {
-    try {
-      const { path, name } = await library.upload(blob, fileName);
-      project.imagePath = path; session.imageName = name;
-      $('srcInfo').textContent = `Image: ${name}`;
-    } catch (e: any) { setWsStatus('Publish failed: ' + e.message); }
-    return;
-  }
-  const token = (localStorage.getItem('mcmp_gh_token') || '').trim(); // OAuth token from GitHub sign-in
-  if (!token) { setWsStatus('Sign in with GitHub to publish.'); return; }
-  const name = (fileName || 'image.png').replace(/[^\w.\-]+/g, '_');
-  const api = contentsUrl(`${REPO.dir}/${encodeURIComponent(name)}`);
-  const headers = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
-  setWsStatus('Publishing ' + name + '…');
+  if (!session.cloud) return;
+  const stillShown = imageTurn();
   try {
-    let sha: string | undefined; const g = await fetch(api + '?ref=' + REPO.branch, { headers }); if (g.ok) { sha = (await g.json()).sha; }
-    const content = await blobToB64(blob);
-    const res = await fetch(api, { method: 'PUT', headers, body: JSON.stringify({ message: 'Add map-art image ' + name, content, branch: REPO.branch, sha }) });
-    if (!res.ok) { throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 140)); }
-    project.imagePath = REPO.dir + '/' + name; session.imageName = name;
-    $('srcInfo').textContent = `Image: ${project.imagePath}`;
+    const { path, name } = await session.cloud.images.upload(blob, fileName);
+    if (!stillShown()) return;
+    project.imagePath = path; session.imageName = name;
+    $('srcInfo').textContent = `Image: ${name}`;
   } catch (e: any) { setWsStatus('Publish failed: ' + e.message); }
 }

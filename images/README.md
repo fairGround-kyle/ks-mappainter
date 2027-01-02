@@ -1,9 +1,5 @@
-# Shared image library
+# The old image library
 
-Map-art source images published from the app land here (committed via the GitHub
-Contents API from **Image ▸ Publish current image to repo…**). Workspaces reference an
-image by its path in this folder (e.g. `images/castle.png`), so collaborators who open the
-same workspace automatically load the identical source image.
-
-Low-volume by design — a handful of images, added once. You can also drop images here
-manually and they'll appear in the app's "Shared image library" picker.
+Map-art images that the old version of the app, on GitHub Pages, loads from here by path, such as
+`images/castle.png`. Keep them until that version is retired (see `AGENTS.md`). The app now keeps its
+images in a storage bucket and neither reads nor writes this folder; do not add to it.

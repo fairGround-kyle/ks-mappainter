@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyWorkspaceDocument, createProjectSettings, toWorkspaceDocument, type ProjectSettings } from '../src/state/project-settings';
 import { applySavedView, createUiSettings, loadProfile, loadView, saveView, setCursorColor, setDisplayName, setTeleportY } from '../src/state/ui-settings';
 import { localStore } from '../src/storage/local-store';
-import { toNames, toPeers } from '../src/storage/presence-tree';
 import { MemoryStorage } from './fixtures';
 
 let storage: MemoryStorage;
@@ -75,13 +74,5 @@ describe('project settings vs per-user UI settings', () => {
     const mine = editedUi();
     setDisplayName(mine, 'Alex'); setCursorColor(mine, '#51cf66', true); setTeleportY(mine, '75'); saveView(mine, 'ws_1');
     expect(storage.keys().sort()).toEqual(['mcmp_color_auto', 'mcmp_tpY', 'mcmp_usercolor', 'mcmp_username', 'mcmp_view_ws_1']);
-  });
-});
-
-describe('presence tree', () => {
-  const tree = { me: { s1: { name: 'Alex' }, s2: { name: 'Alex' } }, sam: { s9: { name: 'Sam', x: 3 } }, old: { name: 'Legacy', color: '#fff' } };
-  it('lists every session but this one, including legacy flat nodes', () => {
-    expect(Object.keys(toPeers(tree, 'me', 's1'))).toEqual(['me|s2', 'sam|s9', 'old']);
-    expect(toNames(tree)).toEqual(['Alex', 'Alex', 'Sam', 'Legacy']);
   });
 });

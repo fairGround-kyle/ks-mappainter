@@ -2,36 +2,20 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MemoryStorage } from './fixtures';
 
-const env = vi.hoisted(() => {
-  const elements = new Map<string, any>();
-  const element = (): any => {
-    const children = new Map<string, any>();
-    const classes = new Set<string>();
-    return {
-      style: { setProperty() {} }, classList: {
-        add: (c: string) => { classes.add(c); }, remove: (c: string) => { classes.delete(c); }, contains: (c: string) => classes.has(c),
-        toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); },
-      },
-      value: '', textContent: '', innerHTML: '', disabled: false, checked: false,
-      getContext: () => ({}), addEventListener() {}, removeAttribute() {}, appendChild() {},
-      querySelector: (s: string) => children.get(s) ?? children.set(s, element()).get(s),
-    };
-  };
-  const $ = (id: string) => elements.get(id) ?? elements.set(id, element()).get(id);
-  return { $, element, elements };
-});
-vi.mock('../src/dom', () => ({
-  $: env.$, $input: env.$, $select: env.$, $button: env.$, $img: env.$, view: env.element(), main: env.element(), collist: env.element(), closest: () => null,
-}));
+const env = await vi.hoisted(async () => (await import('./fixtures')).createPage());
+vi.mock('../src/dom', () => env.dom);
 vi.mock('../src/viewport/process-image', () => ({ processImage() {} })); // needs a real canvas
+vi.mock('../src/viewport/minimap', () => ({ drawMini() {} })); // so does this
 
 const firebase = vi.hoisted(() => ({
   listener: null as null | ((u: any) => unknown),
   user: null as any,
+  config: undefined as unknown,
   popups: [] as string[], redirects: [] as string[], scopes: [] as unknown[],
 }));
-vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js', () => ({ initializeApp: () => ({}) }));
-vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js', () => {
+vi.mock('firebase/app', () => ({ initializeApp: (config: unknown) => { firebase.config = config; return {}; } }));
+vi.mock('firebase/database', () => ({}));
+vi.mock('firebase/auth', () => {
   class GoogleAuthProvider { id = 'google.com'; addScope(s: string) { firebase.scopes.push(s); } }
   class GithubAuthProvider { id = 'github.com'; addScope(s: string) { firebase.scopes.push(s); } }
   return {
@@ -45,6 +29,19 @@ vi.mock('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js', () => {
     signInAnonymously: async () => {}, signOut: async () => {},
   };
 });
+
+/** Stands in for live-presence.ts, which has its own tests: records what the app asks of it. */
+const live = vi.hoisted(() => ({ calls: [] as string[], onPeers: null as any, options: null as any }));
+vi.mock('../src/storage/live-presence', () => ({
+  createLivePresence(options: any) {
+    live.options = options;
+    return {
+      join(id: string, onPeers: unknown) { live.calls.push(`join ${id} ${options.host.identity().canJoinLive}`); live.onPeers = onPeers; },
+      leave() { live.calls.push('leave'); },
+      update() {}, peek: async () => [],
+    };
+  },
+}));
 
 const api = vi.hoisted(() => ({
   /** Whether the signed-in person is on the editor list. */
@@ -87,7 +84,7 @@ const fakeFetch = async (path: string, init: any) => {
 const storage = new MemoryStorage();
 vi.stubGlobal('localStorage', storage);
 vi.stubGlobal('sessionStorage', new MemoryStorage());
-vi.stubGlobal('window', { __MCMP_API__: { baseUrl: '', firebase: {} } });
+vi.stubGlobal('window', { setTimeout, clearTimeout });
 vi.stubGlobal('location', { hostname: 'localhost', pathname: '/' });
 vi.stubGlobal('document', { addEventListener() {}, visibilityState: 'visible', createElement: env.element });
 vi.stubGlobal('requestAnimationFrame', () => 0);
@@ -120,9 +117,21 @@ beforeAll(async () => {
     displayName: 'Stored Sam', cursorColor: '#51cf66', tpY: 90, bookmarks: {},
     views: { w1: { zoom: 12, panX: -1, panY: -2, sel: null } },
   };
+  storage.setItem('mcmp_gh_token', 'left by an old version');
   await initCloud();
   initAccount();
 });
+
+it('uses the sandbox project and its own database, and drops a GitHub token an old version left', () => {
+  expect(firebase.config).toMatchObject({ projectId: 'fairground-labs', databaseURL: 'https://fg-labs-mappainter.firebaseio.com' });
+  expect(live.options.config.firebase).toBe(firebase.config);
+  expect(storage.getItem('mcmp_gh_token')).toBeNull();
+});
+
+const WORKSPACE = {
+  id: 'w9', name: 'Mine', imageId: null, imageName: null, ownerUid: 'sam', revision: 1, updatedAt: '2026-12-31T00:00:00Z',
+  mapsW: 1, mapsH: 1, fit: 'contain', algo: 'fs', startX: 0, startY: 0, colSize: 1, prefs: {}, done: [], skip: [],
+};
 
 describe('sign-in against mappainter-api', () => {
   it('asks nothing about a profile for a guest or a signed-out visitor', async () => {
@@ -163,7 +172,7 @@ describe('sign-in against mappainter-api', () => {
   it('lets the owner or an ADMIN_UIDS user delete', async () => {
     const can = (wsOwner: string) => { session.wsOwner = wsOwner; return canDeleteCurrent(); };
     expect([can('uid:sam'), can('nobody'), can('another user')]).toEqual([true, false, false]);
-    session.ghLogin = 'fairground-co'; // the Firebase backend's admin login means nothing to the API
+    session.ghLogin = 'fairground-co'; // once an admin by name; only the API decides now
     expect(can('nobody')).toBe(false);
     session.ghLogin = '';
     for (const provider of ['google.com', 'github.com']) {
@@ -274,10 +283,7 @@ describe('sign-in against mappainter-api', () => {
   });
 
   it('learns that an open workspace is its own on signing in', async () => {
-    api.workspace = {
-      id: 'w9', name: 'Mine', imageId: null, imageName: null, ownerUid: 'sam', revision: 1, updatedAt: '2026-12-31T00:00:00Z',
-      mapsW: 1, mapsH: 1, fit: 'contain', algo: 'fs', startX: 0, startY: 0, colSize: 1, prefs: {}, done: [], skip: [],
-    };
+    api.workspace = WORKSPACE;
     await signInAs(firebaseUser(null, 'guest'));
     await openWorkspace('w9');
     await new Promise(r => setTimeout(r, 0));
@@ -412,10 +418,52 @@ describe('sign-in against mappainter-api', () => {
   });
 });
 
-it('offers no Google button, and loads no profile, without the API adapter (Firebase mode)', async () => {
-  session.cloud = { auth: {} } as any;
-  session.role = null;
-  updateAuthOverlay();
-  expect(env.$('authGoogle').style.display).toBe('none');
-  expect(env.$('authMsg').textContent).toBe('Sign in with GitHub to create & edit shared workspaces and publish images. Or continue as a guest to view in read-only mode.');
+describe('the live session follows who is signed in', () => {
+  const ID = '0b7e3c1a-9d2f-4e6a-8c5b-1f2a3d4e5f60';
+  const peers = { 'kit|c1': { name: 'Kit' } };
+  const calls = async (act: () => unknown) => { live.calls.length = 0; await act(); return live.calls; };
+  const workspace = { ...WORKSPACE, id: ID };
+  beforeAll(async () => {
+    api.workspace = workspace;
+    await signInAs(null);
+    await openWorkspace(ID);
+  });
+  afterAll(() => { session.wsId = ''; });
+
+  it('joins as a guest, again as an editor, and leaves on signing out', async () => {
+    expect(await calls(() => signInAs(firebaseUser(null, 'guest')))).toEqual([`join ${ID} true`]);
+    live.onPeers(peers, true);
+    expect(env.$('connLabel').textContent).toBe('Guest');
+    expect(await calls(() => signInAs(firebaseUser('google.com', 'sam')))).toEqual([`join ${ID} true`]);
+    live.onPeers(peers, true);
+    expect(env.$('conn').title).toContain('Live · 2 online');
+    expect(await calls(() => signInAs(null))).toEqual(['leave']);
+    expect(session.peers).toEqual({});
+    expect(env.$('peerStack').innerHTML).toBe('');
+    expect(env.$('conn').title).not.toContain('Live');
+  });
+
+  it('leaves for someone who may only view', async () => {
+    api.canWrite = false;
+    expect(await calls(() => signInAs(firebaseUser('google.com', 'stranger')))).toEqual(['leave']);
+    api.canWrite = true;
+  });
+
+  it('turns an editor who was removed into a viewer, and says so', async () => {
+    await signInAs(firebaseUser('google.com', 'sam'));
+    live.onPeers(peers, true);
+    env.$('authOverlay').classList.remove('show');
+    noteProfile('teleportY', '12');
+    api.requests.length = 0;
+    expect(await calls(() => live.options.host.onAccessRemoved())).toEqual(['leave']);
+    await flushProfile();
+    expect(api.requests).toEqual([]); // the waiting profile save was dropped
+    expect(session).toMatchObject({ role: 'viewer', isAdmin: false, peers: {}, wsId: ID });
+    expect(canWrite()).toBe(false);
+    expect([env.$('wsSaveAs').disabled, env.$('wsDelete').disabled]).toEqual([true, true]);
+    expect(env.$('authOverlay').classList.contains('show')).toBe(true);
+    expect(env.$('authTitle').textContent).toBe('View-only account');
+    expect(env.$('authMsg').innerHTML).toContain('This account is now view-only, because it is not on the editor list.');
+    expect(env.$('connLabel').textContent).toContain('view-only');
+  });
 });

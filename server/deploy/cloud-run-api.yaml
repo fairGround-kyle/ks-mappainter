@@ -16,8 +16,8 @@ spec:
     metadata:
       annotations:
         autoscaling.knative.dev/minScale: '0'
-        # 3 connections per instance (src/main.ts), and two revisions overlap in a rollout:
-        # 2 x 2 x 3 = 12 of the database's 20. The rest are for migrations and backups.
+        # 2 connections per instance (src/main.ts), and two revisions overlap in a rollout:
+        # 2 x 2 x 2 = 8 of the database's 10. The rest are for migrations and backups.
         autoscaling.knative.dev/maxScale: '2'
         run.googleapis.com/startup-cpu-boost: 'true'
         run.googleapis.com/network-interfaces: '[{"network":"fg-db","subnetwork":"fg-db"}]'
@@ -44,11 +44,11 @@ spec:
             # The IAM database user, with `@` as %40. The proxy adds the sign-in token and TLS.
             - name: DATABASE_URL
               value: postgres://mappainter-api%40fairground-labs.iam@127.0.0.1:5432/mappainter?sslmode=disable
-            # Set with #53 and #57, once they exist:
-            #   LIVE_DATABASE_URL  the fg-labs-mappainter Realtime Database instance, so that removing
-            #                      an editor ends their live sessions at once and open tabs hear of
-            #                      saved changes
-            #   ADMIN_UIDS         only while the allowlist has no admin (server/README.md)
+            # This app's own Realtime Database instance: removing an editor ends their live sessions at
+            # once, and open tabs hear of saved changes.
+            - name: LIVE_DATABASE_URL
+              value: https://fg-labs-mappainter.firebaseio.com
+            # ADMIN_UIDS can be added here, but only while the allowlist has no admin (server/README.md).
           resources:
             limits:
               cpu: '1'

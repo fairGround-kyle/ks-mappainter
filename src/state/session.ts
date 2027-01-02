@@ -25,8 +25,6 @@ export const session = {
   /** For a viewer: why, if `mappainter-api` said. */
   viewOnlyReason: null as ViewOnlyReason | null,
   uid: 'local-' + Math.random().toString(36).slice(2, 8),
-  /** Distinct per tab, so several sessions of one account are separate cursors. */
-  sessionId: Math.random().toString(36).slice(2, 10),
   peers: {} as Peers,
   idle: false,
 
@@ -38,6 +36,8 @@ export const session = {
   wsNames: {} as Record<string, string>,
   /** Remembered view, waiting for the workspace's image to load. */
   pendingView: null as SavedView | null,
+  /** The workspace was just opened and its image is not shown yet. With no remembered view, that image is fitted to the screen. */
+  fitOnOpen: false,
   /** True while a workspace document is being applied, which must not trigger an autosave. */
   applying: false,
 
@@ -54,4 +54,4 @@ export const accountLabel = () => (session.provider === 'google' ? session.accou
 /** What marks a workspace as this person's own. A Google name is not unique, so it is not used. */
 export const ownerKey = () => (session.provider === 'google' ? 'uid:' + session.uid : session.ghLogin);
 /** What to sign in with to be able to write, for messages. */
-export const signInChoices = () => (session.role === 'viewer' ? 'an account on the editor list' : session.cloud?.auth.signInGoogle ? 'Google or GitHub' : 'GitHub');
+export const signInChoices = () => (session.role === 'viewer' ? 'an account on the editor list' : 'Google or GitHub');

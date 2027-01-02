@@ -19,12 +19,12 @@ export interface WorkspaceDocument {
 
 export interface WorkspaceSummary { id: string; name: string; imagePath: string }
 
-/** Loaded documents may predate a field, or have lost empty ones (Firebase drops them). */
+/** Loaded documents may predate a field. */
 export type StoredWorkspace = Partial<WorkspaceDocument>;
 
 export type Unsubscribe = () => void;
 
-/** Workspace persistence: this browser, Firebase, or `mappainter-api` (api-adapter.ts). */
+/** Workspace persistence: this browser (local-store.ts) or `mappainter-api` (api-adapter.ts). */
 export interface WorkspaceStore {
   /** An id for a new workspace, when the store has rules about ids. */
   newId?(): string;
@@ -34,9 +34,11 @@ export interface WorkspaceStore {
   remove(id: string): Promise<void>;
 }
 export interface LiveWorkspaceStore extends WorkspaceStore {
-  /** Fetch again and hand it to subscribers, for stores that do not watch for changes. */
-  refresh?(id: string): Promise<void>;
-  /** Calls back with the current document, then again on every change. */
+  /** Fetch again and hand it to subscribers, unless they already have it. The store does not watch for changes itself. */
+  refresh(id: string): Promise<void>;
+  /** The revision a workspace was last seen at, if it has been. */
+  revision(id: string): number | undefined;
+  /** Calls back with the current document, then again whenever a different one is seen. Null: it was deleted. */
   subscribe(id: string, cb: (doc: StoredWorkspace | null) => void): Unsubscribe;
 }
 
@@ -79,20 +81,22 @@ export interface ProfileStore {
 /** What one browser session broadcasts about its user. */
 export interface Presence {
   name: string; login: string; color: string;
+  /** An `https://` picture. A peer has this in place of a login. */
+  avatar?: string;
   /** Highlighted column; null = none. */
   x: number | null; y: number | null;
   idle: boolean; ingame: boolean;
 }
 export type Peers = Record<string, Partial<Presence>>;
 
-/** Live presence. #56 (`@fairground-co/live/presence`) replaces the implementation of this. */
+/** Live presence (live-presence.ts). Joining also refreshes the workspace's store entry when someone saves it. */
 export interface LivePresence {
-  /** Watch a workspace's other sessions and, when signed in, announce this one. */
+  /** Watch a workspace's other sessions and announce this one. Leaves the last one first. Does nothing for a person the API gives no session. */
   join(id: string, onPeers: (peers: Peers, isFirst: boolean) => void): void;
   leave(): void;
   /** Re-broadcast this session's presence, if announced. */
   update(): void;
-  /** Display names currently in a workspace, without joining it. */
+  /** Display names currently in a workspace, without joining it. Empty if that cannot be known. */
   peek(id: string): Promise<string[]>;
 }
 
@@ -102,14 +106,17 @@ export interface Access {
   /** Why they may not write. */
   reason?: ViewOnlyReason;
 }
-/** `unverified_email`: there is no verified address to look for on the editor list. GitHub sign-in gives none. */
-export type ViewOnlyReason = 'unverified_email' | 'not_listed';
+/**
+ * `unverified_email`: there is no verified address to look for on the editor list. GitHub sign-in gives none.
+ * `access_removed`: this app's own word, for when the API refuses a live session to someone it took for an editor.
+ */
+export type ViewOnlyReason = 'unverified_email' | 'not_listed' | 'access_removed';
 
 export interface AuthUser {
   uid: string; isAnonymous: boolean; displayName: string | null;
-  /** How they signed in, e.g. `google.com`. Absent = GitHub (the Firebase adapter). */
+  /** How they signed in, e.g. `google.com`. */
   provider?: string;
-  /** Absent = the backend has no editor list (the Firebase adapter), or it could not be asked. */
+  /** Absent = a guest, or the API could not be asked. */
   access?: Access;
 }
 export interface AuthAdapter {
@@ -118,25 +125,26 @@ export interface AuthAdapter {
   /** Popup-blocker fallback: navigates away and back. */
   signInGitHubRedirect(): Promise<void>;
   signInGuest(): Promise<void>;
-  /** Absent = the backend does not offer Google (the Firebase adapter). */
-  signInGoogle?(): Promise<void>;
-  signInGoogleRedirect?(): Promise<void>;
+  signInGoogle(): Promise<void>;
+  signInGoogleRedirect(): Promise<void>;
   signOut(): Promise<void>;
 }
 
 /** Everything the app needs from a cloud backend. */
 export interface CloudAdapter {
   store: LiveWorkspaceStore; live: LivePresence; auth: AuthAdapter;
-  /** Absent = images are in the GitHub repo (the Firebase adapter). */
-  images?: ImageLibrary;
-  profile?: ProfileStore;
+  images: ImageLibrary;
+  profile: ProfileStore;
 }
 
 /** What an adapter may ask of, or report to, the app. */
 export interface CloudHost {
-  identity(): { uid: string; sessionId: string; signedIn: boolean; login: string };
+  /** `canJoinLive`: an editor or a guest. The API gives nobody else a live session. */
+  identity(): { uid: string; login: string; canJoinLive: boolean };
   presence(): Presence;
-  onGitHubCredential(cred: { token?: string; login?: string }): void;
+  onGitHubLogin(login: string): void;
+  /** The API no longer lets this person edit, so their live session has ended. */
+  onAccessRemoved?(): void;
   /** The signed-in user is changing; called at once, before anything is looked up about them. */
   onUserChanging?(uid: string | null): void;
 }

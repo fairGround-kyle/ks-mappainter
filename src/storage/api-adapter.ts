@@ -1,9 +1,9 @@
+import type { UserCredential } from 'firebase/auth';
 import type { ApiConfig } from '../config';
 import type {
   Access, AuthUser, CloudAdapter, CloudHost, ImageLibrary, LiveWorkspaceStore, LoadedProfile, ProfilePatch, ProfileStore, SharedImage, StoredWorkspace, UserProfile, WorkspaceDocument,
 } from './types';
 
-const SDK = 'https://www.gstatic.com/firebasejs/10.12.0/';
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** A refusal from `mappainter-api`. */
@@ -27,10 +27,7 @@ export interface ApiClientOptions {
 }
 
 export interface ApiClient {
-  store: LiveWorkspaceStore & {
-    /** Fetch a workspace again and hand it to its subscribers. #56 calls this when `workspaceRev` moves. */
-    refresh(id: string): Promise<void>;
-  };
+  store: LiveWorkspaceStore;
   images: ImageLibrary;
   profile: ProfileStore;
   /** Whether the signed-in person is on the editor list. The API checks every write itself. */
@@ -72,6 +69,10 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
 
   /** The revision each open workspace was last seen at; saves are based on it. */
   const revisions = new Map<string, number>();
+  /** Opened here, and since deleted, by this tab or someone else. A save that was already waiting must not bring it back. */
+  const deleted = new Set<string>();
+  /** What this tab last showed or saved of each workspace, as JSON. `refresh` passes on only what differs. */
+  const shown = new Map<string, string>();
   const subscribers = new Map<string, Set<(doc: StoredWorkspace | null) => void>>();
   const queues = new Map<string, Promise<unknown>>();
 
@@ -101,11 +102,15 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
       return toStored(workspace);
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404)) throw e;
-      revisions.delete(id);
+      if (revisions.delete(id)) deleted.add(id);
       return null;
     }
   }
-  const publish = (id: string, doc: StoredWorkspace | null) => subscribers.get(id)?.forEach(cb => cb(doc));
+  const noteShown = (id: string, doc: StoredWorkspace | null) => shown.set(id, JSON.stringify(doc));
+  function publish(id: string, doc: StoredWorkspace | null) {
+    noteShown(id, doc);
+    subscribers.get(id)?.forEach(cb => cb(doc));
+  }
 
   return {
     store: {
@@ -119,6 +124,7 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
       load: id => inTurn(id, () => load(id)),
 
       save: (id, doc) => inTurn(id, async () => {
+        if (deleted.has(id)) throw new ApiError(404, 'not_found', 'this workspace was deleted.');
         // The API sets the owner and the time itself.
         const { owner: _owner, updatedAt: _updatedAt, imagePath: path, ...shared } = doc;
         const body = { ...shared, imageId: imageIdOf(path) }, revision = revisions.get(id);
@@ -127,6 +133,7 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
             ? await call('POST', '/api/workspaces', { json: { ...body, id } })
             : await call('PUT', workspacePath(id), { json: body, revision });
           revisions.set(id, workspace.revision);
+          noteShown(id, toStored(workspace)); // so the ping for this save changes nothing here
         } catch (e) {
           if (!(e instanceof ApiError && e.code === 'stale_revision')) throw e;
           // Never write over someone else's change: show theirs, and say so.
@@ -136,22 +143,32 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
         }
       }),
 
-      remove: id => inTurn(id, async () => { await call('DELETE', workspacePath(id)); revisions.delete(id); }),
+      remove: id => inTurn(id, async () => { await call('DELETE', workspacePath(id)); revisions.delete(id); deleted.add(id); }),
 
-      /** Until #56, `cb` runs again only after `refresh` or a stale save, not on every remote change. */
+      /** `cb` runs again after a `refresh` that finds a change, or a stale save. */
       subscribe(id, cb) {
         let active = true;
         const listener = (doc: StoredWorkspace | null) => { if (active) cb(doc); };
         const listeners = subscribers.get(id) ?? new Set();
         subscribers.set(id, listeners.add(listener));
-        inTurn(id, async () => listener(await load(id))).catch(e => console.error('open workspace', e));
+        inTurn(id, async () => {
+          const doc = await load(id);
+          if (!active) return;
+          noteShown(id, doc);
+          listener(doc);
+        }).catch(e => console.error('open workspace', e));
         return () => {
           active = false; listeners.delete(listener);
           if (!listeners.size && subscribers.get(id) === listeners) subscribers.delete(id);
         };
       },
 
-      refresh: id => inTurn(id, async () => publish(id, await load(id))),
+      refresh: id => inTurn(id, async () => {
+        const doc = await load(id);
+        if (JSON.stringify(doc) !== shown.get(id)) publish(id, doc);
+      }),
+
+      revision: id => revisions.get(id),
     },
 
     images: {
@@ -200,40 +217,40 @@ function fromApi({ profile: { tpY, ...rest }, isAdmin, exists }: any): LoadedPro
   };
 }
 
-/** Connect to `mappainter-api`. Firebase is used for sign-in only, and asks GitHub for no scope. */
+/** Connect to `mappainter-api`. Firebase is used for sign-in and live presence, and asks GitHub for no scope. */
 export async function connectApi(config: ApiConfig, host: CloudHost): Promise<CloudAdapter> {
-  const [{ initializeApp }, authMod] = await Promise.all([
-    import(/* @vite-ignore */ SDK + 'firebase-app.js'),
-    import(/* @vite-ignore */ SDK + 'firebase-auth.js'),
+  // Loaded here, so that `createApiClient` needs no Firebase.
+  const [{ initializeApp }, authMod, { createLivePresence }] = await Promise.all([
+    import('firebase/app'), import('firebase/auth'), import('./live-presence'),
   ]);
   const { getAuth, onAuthStateChanged, signInAnonymously, signOut, signInWithPopup, signInWithRedirect,
     getRedirectResult, GithubAuthProvider, GoogleAuthProvider, getAdditionalUserInfo } = authMod;
   const auth = getAuth(initializeApp(config.firebase));
   /** The login only: the OAuth token is never read, passed on or stored. */
-  const reportLogin = (res: unknown) => {
-    const info = res ? getAdditionalUserInfo(res) : null;
-    if (info && info.providerId !== 'google.com') host.onGitHubCredential({ login: info.username });
+  const reportLogin = (res: UserCredential | null) => {
+    const info = res && getAdditionalUserInfo(res);
+    if (info?.username && info.providerId !== 'google.com') host.onGitHubLogin(info.username);
   };
   try { reportLogin(await getRedirectResult(auth)); } catch (e) { console.warn('redirect result', e); }
 
+  const getToken = async () => (await auth.currentUser?.getIdToken()) ?? null;
   const { access, ...client } = createApiClient({
     baseUrl: config.baseUrl,
-    getToken: async () => (await auth.currentUser?.getIdToken()) ?? null,
+    getToken,
     identity: host.identity,
     currentUid: () => auth.currentUser?.uid,
   });
   return {
     ...client,
-    // #56 replaces this with @fairground-co/live/presence.
-    live: { join() {}, leave() {}, update() {}, peek: async () => [] },
+    live: createLivePresence({ config, host, store: client.store, getToken, photoUrl: () => auth.currentUser?.photoURL }),
     auth: {
       onChange(cb) {
         let latest = 0;
-        onAuthStateChanged(auth, async (u: any) => {
+        onAuthStateChanged(auth, async u => {
           const turn = ++latest;
           host.onUserChanging?.(u?.uid ?? null);
           const user: AuthUser | null = u && { uid: u.uid, isAnonymous: u.isAnonymous, displayName: u.displayName };
-          if (user && !user.isAnonymous) {
+          if (u && user && !user.isAnonymous) {
             // The provider of this session, which is what the API checks.
             const [token, may] = await Promise.all([
               u.getIdTokenResult().catch(() => null),
@@ -250,7 +267,7 @@ export async function connectApi(config: ApiConfig, host: CloudHost): Promise<Cl
       signInGoogleRedirect() { return signInWithRedirect(auth, new GoogleAuthProvider()); },
       async signInGitHub() { reportLogin(await signInWithPopup(auth, new GithubAuthProvider())); },
       signInGitHubRedirect() { return signInWithRedirect(auth, new GithubAuthProvider()); },
-      signInGuest() { return signInAnonymously(auth); },
+      async signInGuest() { await signInAnonymously(auth); },
       signOut() { return signOut(auth); },
     },
   };

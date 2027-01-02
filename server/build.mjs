@@ -1,4 +1,4 @@
-// Bundles the API and the migration command into dist/. Public runtime packages stay external and
+// Bundles the API, the migration command and the one-time data copy into dist/. Public runtime packages stay external and
 // are installed in the image; the private @fairground-co packages are bundled, so `docker build`
 // needs no registry token.
 import { build } from 'esbuild';
@@ -10,7 +10,7 @@ const { dependencies } = JSON.parse(readFileSync(root + 'package.json', 'utf8'))
 rmSync(root + 'dist', { recursive: true, force: true });
 await build({
   absWorkingDir: root,
-  entryPoints: { main: 'src/main.ts', migrate: 'src/db/migrate-cli.ts' },
+  entryPoints: { main: 'src/main.ts', migrate: 'src/db/migrate-cli.ts', 'migrate-mcmappainter': 'scripts/migrate-mcmappainter.ts' },
   outdir: 'dist',
   bundle: true,
   platform: 'node',
