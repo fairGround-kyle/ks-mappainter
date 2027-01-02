@@ -69,7 +69,7 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
 
   /** The revision each open workspace was last seen at; saves are based on it. */
   const revisions = new Map<string, number>();
-  /** Opened here, and since deleted by someone. A save that was already waiting must not bring it back. */
+  /** Opened here, and since deleted, by this tab or someone else. A save that was already waiting must not bring it back. */
   const deleted = new Set<string>();
   /** What this tab last showed or saved of each workspace, as JSON. `refresh` passes on only what differs. */
   const shown = new Map<string, string>();
@@ -143,7 +143,7 @@ export function createApiClient({ baseUrl, getToken, identity, currentUid, fetch
         }
       }),
 
-      remove: id => inTurn(id, async () => { await call('DELETE', workspacePath(id)); revisions.delete(id); }),
+      remove: id => inTurn(id, async () => { await call('DELETE', workspacePath(id)); revisions.delete(id); deleted.add(id); }),
 
       /** `cb` runs again after a `refresh` that finds a change, or a stale save. */
       subscribe(id, cb) {

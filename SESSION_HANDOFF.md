@@ -44,8 +44,8 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
    (`firebase deploy --only hosting:fg-labs-mappainter --project fairground-labs`).
 5. Kyle smoke-tests the new site. Point the Labs redirect at it.
 6. Only after Kyle approves: take down GitHub Pages and the `mcmappainter` project, and remove
-   `images/` and `firebase/database.rules.json`. Whether to also purge the images from git history is
-   still open.
+   `images/` and `firebase/database.rules.json`. Kyle still has to decide about the six images in
+   `images/` and whether to purge them from git history, and record it as a `KS-n` (#34).
 
 Known limits of the live layer: someone signed in but not on the editor list gets no live updates
 (the API gives them no session), and the workspace menu cannot show who is in other workspaces.
@@ -69,12 +69,13 @@ The repo must stay public while the old site is up: that site loads its images u
 
 ## Org conventions this repo is current on
 
-- **OPS-29** — `KS` prefix minted and used; registration in ops is `ops#42` (open).
+- **OPS-29** — `KS` prefix minted and used; registration in ops is `fairGround-co/ops#42` (open).
 - **OPS-31** — numeric-position insertion, numbers taken from `main` *and* open PRs.
-- **OPS-32** — propagation issues filed in ops rather than edits to it: `ops#42`, `ops#45`.
+- **OPS-32** — propagation issues filed in ops rather than edits to it: `fairGround-co/ops#42`,
+  `fairGround-co/ops#45`.
 - **OPS-28** — no shared mechanism forked or vendored here. Consuming them is blocked
   (#46) rather than worked around.
-- **OPS-35** — the inventory row refresh is `ops#42`.
+- **OPS-35** — the inventory row refresh is `fairGround-co/ops#42`.
 
 Not yet current on: conventional-commit enforcement (#9, blocked), release-please (#11),
 the supersession gate (#10, blocked).
@@ -84,4 +85,4 @@ the supersession gate (#10, blocked).
 - Rules: `AGENTS.md` → `fairGround-co/ops` → `AGENTS.md`
 - Design system: `fairGround-co/design-system` → `docs/consuming.md`
 - Decisions migration traps: `fairGround-co/ops` → `docs/decisions-migration-playbook.md`
-- Graduation candidates from this app's UI: `design-system#37`–`#43`
+- Graduation candidates from this app's UI: `fairGround-co/design-system#37`–`#43`

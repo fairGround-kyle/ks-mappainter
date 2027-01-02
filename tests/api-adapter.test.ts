@@ -91,6 +91,15 @@ describe('workspace store', () => {
     expect(api.rows.size).toBe(0);
   });
 
+  it('does not bring back a workspace this tab deleted', async () => {
+    await client.store.save('w', doc);
+    const removing = client.store.remove('w');
+    await expect(client.store.save('w', { ...doc, name: 'Late' })).rejects.toMatchObject({ status: 404 });
+    await removing;
+    expect(api.requests.map(r => r.method)).toEqual(['POST', 'DELETE']);
+    expect(api.rows.size).toBe(0);
+  });
+
   it('removes, and reports refusals', async () => {
     await client.store.save('w', doc);
     await client.store.remove('w');

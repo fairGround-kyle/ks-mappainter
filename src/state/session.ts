@@ -36,6 +36,8 @@ export const session = {
   wsNames: {} as Record<string, string>,
   /** Remembered view, waiting for the workspace's image to load. */
   pendingView: null as SavedView | null,
+  /** The workspace was just opened and its image is not shown yet. With no remembered view, that image is fitted to the screen. */
+  fitOnOpen: false,
   /** True while a workspace document is being applied, which must not trigger an autosave. */
   applying: false,
 

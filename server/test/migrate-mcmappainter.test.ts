@@ -52,7 +52,8 @@ describe('convertLegacyWorkspace', () => {
   it('refuses what the API would refuse, and an image that is missing', () => {
     for (const [change, message] of [
       [{ mapsW: 33 }, /mapsW/], [{ fit: 'zoom' }, /fit/], [{ startX: 0.5 }, /startX/], [{ done: ['a'] }, /done\.0/],
-      [{ prefs: { 2: { ordre: ['A'] } } }, /prefs\.2/], [{ prefs: { 2: 'A' } }, /prefs\.2/], [{ imagePath: 'images/gone.png' }, /images\/gone\.png/],
+      [{ prefs: { 2: { ordre: ['A'] } } }, /prefs\.2/], [{ prefs: { 2: 'A' } }, /prefs\.2/],
+      [{ prefs: { 2: { order: 'Ice' } } }, /prefs\.2\.order/], [{ prefs: { 2: { excl: 7 } } }, /prefs\.2\.excl/], [{ imagePath: 'images/gone.png' }, /images\/gone\.png/],
     ] as const) expect(() => convert({ ...legacy, ...change }), JSON.stringify(change)).toThrow(message);
     for (const raw of [null, 'x', []]) expect(() => convert(raw)).toThrow('is not a workspace');
   });

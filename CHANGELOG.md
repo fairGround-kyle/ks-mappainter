@@ -121,7 +121,7 @@ The first change of the platform migration. No application code was touched.
 - **Opened `DECISIONS.md` with the `KS` prefix**, recording the four decisions that shape
   the migration: the governance adoption (`KS-1`), the full React rewrite (`KS-2`),
   core's neutral tier with no `ks-theme` (`KS-3`), and the graduation-candidate route for
-  this app's novel UI (`KS-4`). Prefix registration in ops is `ops#42`.
+  this app's novel UI (`KS-4`). Prefix registration in ops is `fairGround-co/ops#42`.
 - **Documented the repo's hazards where an agent will actually find them** — the app
   committing user images to its own `main`, the `public_repo` OAuth token in
   `localStorage`, the repo's public visibility being load-bearing for the image library,

@@ -12,8 +12,8 @@ import { renderPrefs, updatePrefStat } from '../ui/preferences';
 import { setWsStatus, updateWsTitle } from '../ui/status';
 import { drawMini } from '../viewport/minimap';
 import { processImage } from '../viewport/process-image';
-import { captureWorkspace, store } from './autosave';
-import { isLoadingImage, loadFromSource, loadRepoImage, publishImage } from './images';
+import { cancelAutosave, captureWorkspace, store, touchWorkspace } from './autosave';
+import { cancelImageLoad, imageTurn, isLoadingImage, loadFromSource, loadRepoImage, publishImage, restoreView } from './images';
 import { forgetWorkspace, noteBookmark, restoreBookmark } from './profile-sync';
 
 const LAST_WS_KEY = 'mcmp_last_ws';
@@ -26,8 +26,8 @@ function detach() {
 
 /** Let go of the open workspace. What is on screen stays, as unsaved work. */
 function closeWorkspace() {
-  detach();
-  session.wsId = ''; session.wsOwner = ''; session.pendingView = null;
+  detach(); cancelAutosave(); cancelImageLoad();
+  session.wsId = ''; session.wsOwner = ''; session.pendingView = null; session.fitOnOpen = false;
   localStorage.removeItem(LAST_WS_KEY); updateWsTitle(''); applyRoleUI(); updateConn();
 }
 
@@ -47,7 +47,12 @@ function applyWorkspace(w: StoredWorkspace | null) {
   processImage(); drawMini(); renderColumn(); applyRoleUI();
   session.applying = false;
   // load the workspace's shared image (if any, and not already loaded)
-  if (w.imagePath && w.imagePath !== project.imagePath && !isLoadingImage(w.imagePath)) loadRepoImage(w.imagePath, 'keep');
+  if (w.imagePath && w.imagePath !== project.imagePath) {
+    if (!isLoadingImage(w.imagePath)) loadRepoImage(w.imagePath, 'keep');
+    return;
+  }
+  if (w.imagePath) cancelImageLoad(); // changed back before the other one arrived
+  if (session.srcImage) restoreView(); // no image to wait for
 }
 
 export async function refreshWsList(): Promise<void> {
@@ -93,10 +98,14 @@ export function loadFile(file: File | undefined): void {
   closeWorkspace();
   project.imagePath = ''; session.imageName = file.name;
   const img = new Image();
+  const wanted = imageTurn();
   img.onload = async () => {
+    if (!wanted()) return; // a workspace or another image was opened meanwhile
     loadFromSource(img, 'new');
+    const stillShown = imageTurn();
     // Signed-in users: publish the file to the shared library, then create the workspace
     if (session.cloud && session.role === 'writer') { setWsStatus('Uploading to shared library…'); await publishImage(file, file.name); }
+    if (!stillShown()) return;
     newWorkspaceFromCurrentImage();
   };
   img.src = URL.createObjectURL(file);
@@ -108,10 +117,10 @@ export function loadSharedImage(path: string): void {
 }
 
 export async function openWorkspace(id: string): Promise<void> {
-  detach();
+  detach(); cancelAutosave(); cancelImageLoad();
   session.wsId = id;
   localStorage.setItem(LAST_WS_KEY, id);
-  session.pendingView = loadView(id); // remembered zoom/pan/column
+  session.pendingView = loadView(id); session.fitOnOpen = true; // remembered zoom/pan/column, else fit the image
   restoreBookmark(id);
   const { cloud } = session;
   if (cloud) {
@@ -137,7 +146,12 @@ async function deleteCurrentWorkspace() {
   if (typed === null) return;
   if (typed.trim() !== nm) { setWsStatus('Name didn’t match — not deleted.'); return; }
   const id = session.wsId;
-  await store().remove(id);
+  const unsaved = cancelAutosave(); // or it could run while the workspace is being deleted
+  try { await store().remove(id); } catch (e: any) {
+    if (unsaved && session.wsId === id) touchWorkspace();
+    setWsStatus('Delete failed: ' + e.message);
+    return;
+  }
   forgetWorkspace(id);
   if (session.wsId === id) closeWorkspace();
   await refreshWsList(); setWsStatus('Deleted “' + nm + '”.');

@@ -31,10 +31,13 @@ const { session } = await import('../src/state/session');
 const { project } = await import('../src/state/project-settings');
 const { ui } = await import('../src/state/ui-settings');
 const { handlePeers, renderPeerList } = await import('../src/ui/peers');
-const { avatarUrl } = await import('../src/viewport/peer-badge');
-const { openWorkspace } = await import('../src/workspace/workspaces');
+const { avatarUrl, drawPeerBadge } = await import('../src/viewport/peer-badge');
+const { raster } = await import('../src/viewport/raster');
+const { touchWorkspace } = await import('../src/workspace/autosave');
+const { initWorkspaceControls, loadFile, loadSharedImage, openWorkspace } = await import('../src/workspace/workspaces');
 
 const ID = '0b7e3c1a-9d2f-4e6a-8c5b-1f2a3d4e5f60', OTHER = '1b7e3c1a-9d2f-4e6a-8c5b-1f2a3d4e5f60';
+const IMAGE2 = IMAGE.replace(/1$/, '2');
 const settle = () => new Promise(r => setTimeout(r, 5));
 
 /** The Realtime Database's side of one presence connection. */
@@ -278,14 +281,25 @@ describe('the revision ping', () => {
   });
 });
 
+/** Images that load when a test says so. */
+function stubImages(): any[] {
+  const images: any[] = [];
+  vi.stubGlobal('Image', class { width = 128; height = 128; constructor() { images.push(this); } });
+  return images;
+}
+
 describe('in the app', () => {
   const errors = vi.spyOn(console, 'warn');
   let cloud: ReturnType<typeof connect>;
-  async function open() {
+  const upload = vi.fn();
+  async function open({ imageId = null as string | null, view = null as object | null } = {}) {
     cloud = connect();
-    Object.assign(session, { cloud: { ...cloud, images: { url: (path: string) => `/blob/${path}` } }, role: 'writer', wsId: '', peers: {} });
-    api.put(ID, { ...doc, imageId: null });
-    localStorage.setItem('mcmp_view_' + ID, 'null');
+    Object.assign(session, {
+      cloud: { ...cloud, images: { url: (path: string) => `/blob/${path}`, upload } }, role: 'writer', wsId: '', peers: {}, srcImage: null,
+    });
+    project.imagePath = '';
+    api.put(ID, { ...doc, imageId });
+    localStorage.setItem('mcmp_view_' + ID, JSON.stringify(view));
     await openWorkspace(ID);
     await settle();
     watches[0].emit(1);
@@ -308,22 +322,197 @@ describe('in the app', () => {
   });
 
   it('loads the image once when a save arrives while it is on its way, and keeps the remembered view', async () => {
-    const images: any[] = [];
-    vi.stubGlobal('Image', class { width = 128; height = 128; constructor() { images.push(this); } });
-    await open();
-    api.put(ID, { ...api.rows.get(ID), imageId: IMAGE });
-    watches[0].emit(2);
-    await settle();
-    session.pendingView = { zoom: 11, panX: 1, panY: 2, sel: null }; // as when opening the workspace
+    const images = stubImages();
+    await open({ imageId: IMAGE, view: { zoom: 11, panX: 1, panY: 2, sel: null } });
     api.put(ID, { ...api.rows.get(ID), name: 'By Sam' });
-    watches[0].emit(3);
+    watches[0].emit(2);
     await settle();
     expect(images).toHaveLength(1);
     images[0].onload();
     await settle();
     expect(ui).toMatchObject({ zoom: 11, panX: 1, panY: 2 });
     expect(project.imagePath).toBe(`${IMAGE}/sunset.png`);
-    project.imagePath = '';
+  });
+
+  describe('the view', () => {
+    const own = { zoom: 20, panX: -5, panY: -7, selected: { x: 3, y: 16 } };
+    /** Another image for the open workspace, saved by someone else, all the way to the screen. */
+    async function changeImage(images: any[]) {
+      api.put(ID, { ...api.rows.get(ID), imageId: IMAGE2 });
+      watches.at(-1)!.emit(9);
+      await settle();
+      expect(images.at(-1).src).toBe(`/blob/${IMAGE2}/sunset.png`);
+      images.at(-1).onload();
+      await settle();
+      expect(project.imagePath).toBe(`${IMAGE2}/sunset.png`);
+    }
+    beforeEach(() => {
+      env.dom.view.getBoundingClientRect = () => ({ width: 500, height: 500 });
+      Object.assign(raster, { W: 128, H: 128, baseIdx: new Int16Array(128 * 128).fill(-1) });
+    });
+    afterEach(() => { raster.baseIdx = null; });
+
+    it.each([
+      ['fitted', null, { zoom: 3, panX: 58, panY: 58 }],
+      ['as remembered', { zoom: 11, panX: 1, panY: 2, sel: null }, { zoom: 11, panX: 1, panY: 2 }],
+    ])('is %s for the first image, and left alone when a collaborator changes the image', async (_how, view, first) => {
+      const images = stubImages();
+      await open({ imageId: IMAGE, view });
+      images[0].onload();
+      await settle();
+      expect(ui).toMatchObject(first);
+      Object.assign(ui, structuredClone(own));
+      await changeImage(images);
+      expect(ui).toMatchObject(own);
+    });
+
+    it('is restored when the image is already on screen, and not again later', async () => {
+      const images = stubImages();
+      await open({ imageId: IMAGE });
+      images[0].onload();
+      await settle();
+      localStorage.setItem('mcmp_view_' + ID, JSON.stringify({ zoom: 11, panX: 1, panY: 2, sel: null }));
+      await openWorkspace(ID);
+      await settle();
+      expect(images).toHaveLength(1);
+      expect(ui).toMatchObject({ zoom: 11, panX: 1, panY: 2 });
+      Object.assign(ui, structuredClone(own));
+      await changeImage(images);
+      expect(ui).toMatchObject(own);
+    });
+  });
+
+  describe('an image that arrives too late', () => {
+    it.each([['loads', 'onload'], ['fails', 'onerror']])('changes nothing in the workspace opened since, if it %s', async (_how, event) => {
+      const images = stubImages();
+      await open({ imageId: IMAGE });
+      api.put(OTHER, { ...doc, name: 'Other', imageId: null });
+      await openWorkspace(OTHER);
+      await settle();
+      env.$('wsStatus').textContent = '';
+      images[0][event]();
+      expect([session.wsId, project.imagePath, session.srcImage, env.$('wsStatus').textContent]).toEqual([OTHER, '', null, '']);
+
+      await openWorkspace(ID); // and it is asked for again when it is needed again
+      await settle();
+      expect(images).toHaveLength(2);
+      images[0][event]();
+      expect(session.srcImage).toBeNull();
+      images[1].onload();
+      expect(session.srcImage).toBe(images[1]);
+    });
+
+    it('does not start a workspace, once another was opened', async () => {
+      const images = stubImages(), prompt = vi.fn(() => null);
+      vi.stubGlobal('prompt', prompt);
+      await open();
+      loadSharedImage(`${IMAGE}/sunset.png`);
+      expect(session.wsId).toBe('');
+      await openWorkspace(ID);
+      await settle();
+      images[0].onload();
+      expect(prompt).not.toHaveBeenCalled();
+      expect(project).toMatchObject({ imagePath: '', done: new Set(['0,0']) });
+    });
+
+    it('is not shown after the workspace was deleted, or after its change was taken back', async () => {
+      const images = stubImages();
+      await open({ imageId: IMAGE });
+      images[0].onload();
+      for (const imageId of [IMAGE2, IMAGE]) {
+        api.put(ID, { ...api.rows.get(ID), imageId });
+        watches[0].emit(imageId);
+        await settle();
+      }
+      images[1].onload();
+      expect([project.imagePath, session.srcImage]).toEqual([`${IMAGE}/sunset.png`, images[0]]);
+
+      api.put(ID, { ...api.rows.get(ID), imageId: IMAGE2 });
+      watches[0].emit(8);
+      await settle();
+      api.rows.delete(ID);
+      watches[0].emit(null);
+      await settle();
+      expect([images.length, session.wsId]).toEqual([3, '']);
+      images[2].onload();
+      expect([project.imagePath, session.srcImage]).toEqual([`${IMAGE}/sunset.png`, images[0]]);
+    });
+
+    it('is left out of the workspace opened while a file was loading or uploading', async () => {
+      const images = stubImages(), prompt = vi.fn(() => null);
+      vi.stubGlobal('prompt', prompt);
+      const file = new File(['x'], 'mine.png', { type: 'image/png' });
+      await open();
+      loadFile(file);
+      await openWorkspace(ID);
+      await settle();
+      await images[0].onload();
+      expect(upload).not.toHaveBeenCalled();
+      expect(session.srcImage).toBeNull();
+
+      let uploaded!: (image: object) => void;
+      upload.mockReturnValueOnce(new Promise(r => { uploaded = r; }));
+      loadFile(file);
+      const loaded = images[1].onload();
+      await openWorkspace(ID);
+      await settle();
+      uploaded({ path: `${IMAGE}/mine.png`, name: 'mine.png' });
+      await loaded;
+      expect(prompt).not.toHaveBeenCalled();
+      expect([session.wsId, project.imagePath]).toEqual([ID, '']);
+    });
+  });
+
+  describe('a save that is still waiting', () => {
+    const AUTOSAVE = 650;
+    const wait = () => new Promise(r => setTimeout(r, AUTOSAVE));
+    const writes = () => api.requests.map(r => r.method).filter(m => m !== 'GET');
+    async function editThenDelete() {
+      vi.stubGlobal('prompt', () => 'Sunset');
+      initWorkspaceControls();
+      await open();
+      Object.assign(session, { isAdmin: true, wsNames: { [ID]: 'Sunset' } });
+      project.mapsW = 7;
+      touchWorkspace();
+    }
+    afterEach(() => { session.isAdmin = false; });
+
+    it('does not run while its workspace is being deleted', async () => {
+      await editThenDelete();
+      let proceed!: () => void;
+      const gate = new Promise<void>(r => { proceed = r; }), { remove } = cloud.store;
+      const save = vi.spyOn(session.cloud!.store, 'save');
+      session.cloud!.store.remove = async id => { await gate; await remove(id); };
+      const deleting = env.$('wsDelete').onclick();
+      await wait();
+      expect(save).not.toHaveBeenCalled();
+      proceed();
+      await deleting;
+      expect([writes(), api.rows.size, session.wsId]).toEqual([['DELETE'], 0, '']);
+      expect(env.$('wsStatus').textContent).toBe('Deleted “Sunset”.');
+    });
+
+    it('still runs when the workspace could not be deleted', async () => {
+      await editThenDelete();
+      session.cloud!.store.remove = async () => { throw new Error('offline'); };
+      await env.$('wsDelete').onclick();
+      expect(env.$('wsStatus').textContent).toBe('Delete failed: offline');
+      await wait();
+      expect(api.rows.get(ID)).toMatchObject({ mapsW: 7, revision: 2 });
+    });
+
+    it.each([
+      ['closed', () => loadSharedImage(`${IMAGE}/sunset.png`)],
+      ['left for another', () => openWorkspace(OTHER)],
+    ])('is dropped when its workspace is %s, even if it is opened again at once', async (_how, leave) => {
+      stubImages();
+      await open();
+      touchWorkspace();
+      await leave();
+      await openWorkspace(ID);
+      await wait();
+      expect(writes()).toEqual([]);
+    });
   });
 
   it('does not draw its own save again', async () => {
@@ -379,6 +568,14 @@ describe('drawing peers', () => {
     expect(avatarUrl({ avatar: 'http://p/x' })).toBeNull();
     expect(draw({ a: { name: ' zoë', avatar: 'http://p/x' } })).toContain('>Z</span>');
     expect(draw({ a: {} })).toContain('>?</span>');
+  });
+
+  it('draws the whole first character of a name on the map', () => {
+    const drawn: string[] = [];
+    const ctx: any = { fillText: (text: string) => drawn.push(text) };
+    for (const method of ['save', 'restore', 'beginPath', 'arc', 'fill', 'stroke']) ctx[method] = () => {};
+    for (const name of [' zoë', '😀 Al', '  ', undefined]) drawPeerBadge(ctx, 0, 0, 8, { name }, () => {});
+    expect(drawn).toEqual(['Z', '😀', '?', '?']);
   });
 
   it('marks who is idle or in Minecraft, and announces only people who come or go later', () => {

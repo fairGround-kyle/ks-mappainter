@@ -72,7 +72,7 @@ workspace at a time. Each write, like the one that ends live sessions, is waited
 3 seconds, and a failure is only logged: the change stands, and a tab catches up at the next one.
 
 The rules are in `../firebase/fg-labs-mappainter.database.rules.json`, and `../firebase.json` names
-the instance and the Hosting site (ops `docs/labs-hosting.md`). `../firebase/database.rules.json` is
+the instance and the Hosting site (`fairGround-co/ops` → `docs/labs-hosting.md`). `../firebase/database.rules.json` is
 the old `mcmappainter` project's. Neither is deployed by CI.
 
 **Same origin only.** The API sends no CORS headers, and the app loads images with
@@ -99,7 +99,7 @@ these; with neither, the upgrade is refused and nothing changes:
 - `BACKUP_DIR`: writes a `pg_dump` there and checks that it can be read. `pg_dump` 18 must be on PATH.
   The API image does not have it, so run this from an operator's machine, and keep the file.
 - `BACKUP_COMMAND`: a shell command that starts a new backup, waits for it, and prints its id as the
-  last line. For the shared instance, the org's backup job (ops `docs/db-backups.md`):
+  last line. For the shared instance, the org's backup job (`fairGround-co/ops` → `docs/db-backups.md`):
 
   ```sh
   BACKUP_COMMAND="gcloud run jobs execute fg-db-backup --project=fairground-db --region=us-west1 --wait --format='value(metadata.name)'"

@@ -36,7 +36,7 @@ export function drawPeerBadge(ctx: CanvasRenderingContext2D, cx: number, cy: num
   } else {
     ctx.fillStyle = '#0b0c0f'; ctx.font = '700 ' + Math.round(r * 1.15) + 'px Inter,sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(((p.name || '?').trim()[0] || '?').toUpperCase(), cx, cy + 0.5);
+    ctx.fillText([...(p.name || '').trim()][0]?.toUpperCase() ?? '?', cx, cy + 0.5);
   }
   ctx.lineWidth = 2; ctx.strokeStyle = p.color || '#888';
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();

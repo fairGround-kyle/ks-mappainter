@@ -58,7 +58,7 @@ export function convertLegacyWorkspace(legacyKey: string, raw: unknown, imageIdB
     mapsW: raw.mapsW || 1, mapsH: raw.mapsH || 1, fit: raw.fit || 'contain', algo: raw.algo || 'fs',
     startX: raw.startX || 0, startY: raw.startY || 0, colSize: raw.colSize || 1,
     prefs: Object.fromEntries(entriesOf(raw.prefs).map(([color, pref]) =>
-      [color, isObject(pref) ? Object.fromEntries(Object.entries(pref).map(([k, v]) => [k, listOf(v)])) : pref])),
+      [color, isObject(pref) ? Object.fromEntries(Object.entries(pref).map(([k, v]) => [k, isObject(v) ? listOf(v) : v])) : pref])),
     done: listOf(raw.done), skip: listOf(raw.skip),
   });
   if (!result.success) throw new Error(result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));

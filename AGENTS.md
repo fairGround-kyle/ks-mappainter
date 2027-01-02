@@ -32,7 +32,7 @@ reference tier only** — no `data-brand`, no theme package (`KS-3`).
 
 ## Decisions are `KS-n`
 
-This repo's log is `DECISIONS.md`, prefix **`KS`**, registered per OPS-29 (`ops#42`).
+This repo's log is `DECISIONS.md`, prefix **`KS`**, registered per OPS-29 (`fairGround-co/ops#42`).
 
 - Cite decisions **with their prefix** — `KS-3`, `OPS-28`, `DS-19`. Never a bare `#n`,
   which in prose means an *issue*. Never `D-n`, which is retired and resolves to two
@@ -43,12 +43,13 @@ This repo's log is `DECISIONS.md`, prefix **`KS`**, registered per OPS-29 (`ops#
   position.
 - Before citing an entry, **grep the file for its number** — an entry reading
   authoritatively is not evidence it is live.
-- Read `ops` → `docs/decisions-migration-playbook.md` before doing anything structural to
-  this file. Ten traps, every one measured.
+- Read `fairGround-co/ops` → `docs/decisions-migration-playbook.md` before doing anything
+  structural to this file. Ten traps, every one measured.
 
-## Cross-repo references need the repo name
+## Cross-repo references need the owner and repo name
 
-`design-system#38`, `ops#42`, `fairGround-co/ks-mappainter#40`. **Never a bare `#38`.**
+`fairGround-co/design-system#38`, `fairGround-co/ops#42`, `fairGround-kyle/ks-mappainter#40`. **Never a bare
+`#38`.** Without the owner, GitHub makes no link.
 
 This is not stylistic. This repo and `design-system` both have issues in the 37–45 range,
 and a bare number silently resolves to whichever repo you are reading it in. It has
