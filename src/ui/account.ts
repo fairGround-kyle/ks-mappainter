@@ -1,15 +1,12 @@
 import { $, $button, $input, closest } from '../dom';
-import { ADMIN_LOGIN } from '../config';
 import { accountLabel, ownerKey, session, signInChoices } from '../state/session';
 import { ui } from '../state/ui-settings';
 import { flushProfile } from '../workspace/profile-sync';
 import { renderColorGrid } from './profile';
 
 export function canDeleteCurrent(): boolean {
-  const { cloud, role, wsOwner, ghLogin, isAdmin } = session;
-  // Only the Firebase backend (no profile store) knows its admin by GitHub login.
-  return !cloud || (role === 'writer' && (wsOwner === '' || ownerKey() === wsOwner || isAdmin
-    || (!cloud.profile && ghLogin.toLowerCase() === ADMIN_LOGIN)));
+  const { cloud, role, wsOwner, isAdmin } = session;
+  return !cloud || (role === 'writer' && (wsOwner === '' || ownerKey() === wsOwner || isAdmin));
 }
 
 /** Enable/disable workspace controls per role. */
@@ -21,6 +18,9 @@ export function applyRoleUI(): void {
 /** Why this viewer cannot write, and what would change that. Fixed text only: it is used as HTML. */
 function viewOnlyHelp(): string {
   const toWrite = ' To create, edit and publish, ';
+  if (session.viewOnlyReason === 'access_removed') {
+    return 'This account is now view-only, because it is not on the editor list.' + toWrite + 'ask an admin to add it.';
+  }
   if (session.provider === 'github') {
     return 'This account is view-only, because your GitHub account is not on the editor list.' + toWrite
       + 'sign out and sign in with Google if an admin has added your email address, or ask an admin to add your GitHub ID.';
@@ -33,11 +33,11 @@ function viewOnlyHelp(): string {
 /** The sign-in / account panel adapts to the current role; opened from the badge. */
 export function updateAuthOverlay(): void {
   const { role } = session;
-  const google = !!session.cloud?.auth.signInGoogle, ways = signInChoices();
+  const ways = signInChoices();
   const t = $('authTitle'), m = $('authMsg'), gh = $('authGithub'), guest = $('authGuest'), so = $('authSignout'), cl = $('authClose');
   $('authErr').textContent = ''; $('authProfile').style.display = role ? 'block' : 'none';
   $('acctMc').style.display = role === 'writer' ? 'flex' : 'none'; // "I'm in Minecraft" only for writers
-  $('authGoogle').style.display = google && role !== 'writer' && role !== 'viewer' ? '' : 'none';
+  $('authGoogle').style.display = role !== 'writer' && role !== 'viewer' ? '' : 'none';
   $input('ingame').checked = ui.inGame; renderColorGrid();
   if (role === 'writer') {
     t.textContent = 'Account';
@@ -74,11 +74,11 @@ async function signIn(provider: 'GitHub' | 'Google') {
   const auth = session.cloud?.auth;
   if (!auth) { err.textContent = 'Cloud not ready yet — try again in a moment.'; return; }
   try {
-    await auth[`signIn${provider}`]!();
+    await auth[`signIn${provider}`]();
   } catch (e: any) {
     const code = e.code || e.message || '';
     if (/popup-blocked|popup-closed|cancelled-popup|operation-not-supported/.test(code)) {
-      try { await auth[`signIn${provider}Redirect`]!(); } // navigates away & back
+      try { await auth[`signIn${provider}Redirect`](); } // navigates away & back
       catch (e2: any) { err.textContent = 'Sign-in failed: ' + (e2.code || e2.message); }
       return;
     }

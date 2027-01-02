@@ -1,17 +1,20 @@
-import { API_CONFIG, FIREBASE_CONFIG } from '../config';
+import { API_CONFIG } from '../config';
 import { $, $input } from '../dom';
 import { accountLabel, ownerKey, session } from '../state/session';
 import { setDisplayName, ui } from '../state/ui-settings';
-import type { AuthUser, CloudAdapter, CloudHost } from '../storage/types';
+import type { AuthUser, CloudHost } from '../storage/types';
 import { applyRoleUI, updateAuthOverlay } from '../ui/account';
 import { updateConn } from '../ui/connection';
+import { handlePeers, renderPeerList } from '../ui/peers';
 import { setWsStatus } from '../ui/status';
 import { currentPresence } from './presence';
 import { flushProfile, startProfileSync, stopProfileSync } from './profile-sync';
 import { refreshWsList, reopenLastWorkspace } from './workspaces';
 
+const canJoinLive = () => session.role === 'writer' || session.role === 'guest';
+
 const host: CloudHost = {
-  identity: () => ({ uid: session.uid, sessionId: session.sessionId, signedIn: !!session.role, login: ownerKey() }),
+  identity: () => ({ uid: session.uid, login: ownerKey(), canJoinLive: canJoinLive() }),
   presence: currentPresence,
   // A save still waiting belongs to the last person; drop it before anything else happens.
   onUserChanging(uid) {
@@ -19,29 +22,26 @@ const host: CloudHost = {
     stopProfileSync();
     session.role = null; session.isAdmin = false; // until it is known what the next person may do
   },
-  onGitHubCredential({ token, login }) {
-    if (token) localStorage.setItem('mcmp_gh_token', token);
-    if (login) { session.ghLogin = login; localStorage.setItem('mcmp_gh_login', login); }
+  onGitHubLogin(login) { session.ghLogin = login; localStorage.setItem('mcmp_gh_login', login); },
+  onAccessRemoved() {
+    session.role = 'viewer'; session.isAdmin = false; session.viewOnlyReason = 'access_removed';
+    stopProfileSync();
+    leaveLive();
+    applyRoleUI(); updateAuthOverlay(); updateConn();
+    $('authOverlay').classList.add('show');
   },
 };
 
-/** The one place that picks a backend: `mappainter-api` when the page configures it, else Firebase. */
-async function connect(): Promise<CloudAdapter> {
-  if (API_CONFIG) {
-    localStorage.removeItem('mcmp_gh_token'); // left by the Firebase backend; the API never needs one
-    const { connectApi } = await import('../storage/api-adapter');
-    return connectApi(API_CONFIG, host);
-  }
-  const { connectFirebase } = await import('../storage/firebase-adapter');
-  return connectFirebase(FIREBASE_CONFIG!, host);
-}
+function leaveLive() { session.cloud?.live.leave(); session.peers = {}; renderPeerList(); }
 
-/** Connect the cloud adapter, or settle into local mode. */
+/** Connect the cloud adapter, or settle into local mode. The one place that picks a backend. */
 export async function initCloud(): Promise<void> {
-  if (!API_CONFIG && !FIREBASE_CONFIG) { setWsStatus('Local only. Add a Firebase config to share & collaborate.'); updateConn(); return; }
+  localStorage.removeItem('mcmp_gh_token'); // a GitHub token an older version kept; nothing uses one now
+  if (!API_CONFIG) { setWsStatus('Local only. No cloud is configured.'); updateConn(); return; }
   session.connState = 'connecting'; updateConn();
   try {
-    const cloud = await connect();
+    const { connectApi } = await import('../storage/api-adapter');
+    const cloud = await connectApi(API_CONFIG, host);
     session.cloud = cloud;
     cloud.auth.onChange(u => { setUser(u); onAuthChanged(); });
     // A change made just before leaving should not wait for the next visit.
@@ -73,6 +73,9 @@ async function onAuthChanged() {
   // Open for a choice (sign in or guest), or to say why signing in did not let this person write.
   $('authOverlay').classList.toggle('show', !session.role || session.role === 'viewer');
   if (session.role !== 'writer') stopProfileSync(); // the API refuses profile requests from a guest or viewer
+  // Who this is decides whether there is a live session, and of what kind, so start it again.
+  if (!canJoinLive()) leaveLive();
+  else if (session.wsId) session.cloud?.live.join(session.wsId, handlePeers);
   if (!session.role) return;
   if (session.role === 'writer') {
     const { uid } = session;
@@ -90,7 +93,7 @@ async function onAuthChanged() {
     applyRoleUI(); // the profile says whether this is an admin
     // A workspace opened before signing in does not yet know that it is this person's.
     const { cloud, wsId } = session;
-    if (cloud?.profile && wsId) await cloud.store.refresh?.(wsId).catch(e => console.warn('refresh workspace', e));
+    if (cloud && wsId) await cloud.store.refresh(wsId).catch(e => console.warn('refresh workspace', e));
   }
   await refreshWsList();
   reopenLastWorkspace();

@@ -3,15 +3,20 @@ import { session } from '../state/session';
 import { ui } from '../state/ui-settings';
 import type { Peers, Presence } from '../storage/types';
 import { centerOn, setZoom } from '../viewport/navigation';
+import { avatarUrl } from '../viewport/peer-badge';
 import { scheduleRender } from '../viewport/render';
 import { updateConn } from './connection';
 import { avoidColorClash } from './profile';
+import { escapeHtml } from './status';
 
-/* online users -> avatar stack in the header (click to expand; click a user to centre their column) */
+/* online users -> avatar stack in the header (click to expand; click a user to centre their column).
+   Everything in a peer was sent by someone else, so it is escaped before it goes into markup. */
 function avatarInner(p: Partial<Presence>): string {
-  if (p.login) return `<img src="https://github.com/${encodeURIComponent(p.login)}.png?size=48" alt="">`;
-  return (p.name || '?').trim().charAt(0).toUpperCase() || '?';
+  const url = avatarUrl(p);
+  if (url) return `<img src="${escapeHtml(url)}" alt="" referrerpolicy="no-referrer">`;
+  return escapeHtml([...(p.name || '').trim()][0]?.toUpperCase() ?? '?');
 }
+const background = (p: Partial<Presence>) => escapeHtml(p.color || '#3a404c');
 
 export function renderPeerList(): void {
   updateConn();
@@ -20,12 +25,12 @@ export function renderPeerList(): void {
   const entries = Object.entries(session.peers);
   if (!entries.length) { stack.innerHTML = ''; $('peerPop').classList.remove('show'); return; }
   stack.innerHTML = entries.slice(0, 5).map(([, p]) =>
-    `<span class="peerav ${p.idle ? 'idle' : ''}" style="background:${p.color || '#3a404c'}">${avatarInner(p)}${p.ingame ? '<span class="mc" title="in Minecraft">🟩</span>' : ''}</span>`,
+    `<span class="peerav ${p.idle ? 'idle' : ''}" style="background:${background(p)}">${avatarInner(p)}${p.ingame ? '<span class="mc" title="in Minecraft">🟩</span>' : ''}</span>`,
   ).join('') + (entries.length > 5 ? `<span class="peerav" style="background:#3a404c">+${entries.length - 5}</span>` : '');
   $('peerPop').innerHTML = entries.map(([uid, p]) => {
     const where = p.idle ? 'idle' : (p.x != null ? ('col ' + p.x) : '—');
-    return `<div class="prow" data-uid="${uid}"><span class="pav" style="background:${p.color || '#3a404c'}">${avatarInner(p)}</span>` +
-      `<span style="flex:1">${p.name}${p.ingame ? ' 🟩' : ''}</span><span class="hint" style="margin:0">${where}</span></div>`;
+    return `<div class="prow" data-uid="${escapeHtml(uid)}"><span class="pav" style="background:${background(p)}">${avatarInner(p)}</span>` +
+      `<span style="flex:1">${escapeHtml(p.name || 'Someone')}${p.ingame ? ' 🟩' : ''}</span><span class="hint" style="margin:0">${escapeHtml(where)}</span></div>`;
   }).join('');
 }
 

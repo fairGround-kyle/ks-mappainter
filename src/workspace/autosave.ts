@@ -14,9 +14,11 @@ let saveTimer: number | undefined;
 /** Project settings changed: save the open workspace shortly (debounced). */
 export function touchWorkspace(): void {
   if (session.applying || !session.wsId || !canWrite()) return;
+  const id = session.wsId;
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(async () => {
-    try { await store().save(session.wsId, captureWorkspace()); setWsStatus('Saved ✓'); }
+    if (session.wsId !== id || !canWrite()) return; // closed, deleted or made view-only meanwhile
+    try { await store().save(id, captureWorkspace()); setWsStatus('Saved ✓'); }
     catch (e: any) { setWsStatus('Save failed: ' + e.message); }
   }, 600);
 }

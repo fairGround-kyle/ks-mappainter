@@ -146,7 +146,7 @@
     <div id="authOverlay">
       <div id="authBox">
         <h3 id="authTitle">Join this workspace</h3>
-        <p id="authMsg">Sign in with GitHub to create &amp; edit shared workspaces and publish images. Or continue as a guest to view in read-only mode.</p>
+        <p id="authMsg">Sign in with Google or GitHub to create &amp; edit shared workspaces and publish images. Or continue as a guest to view in read-only mode.</p>
         <div id="authProfile" style="display:none; text-align:left; margin:6px 0 12px">
           <div class="row between"><label style="flex:none">Display name</label>
             <input type="text" id="wsName" maxlength="20" placeholder="name" style="width:150px"></div>
@@ -187,7 +187,7 @@
 </div>
 
 <script>
-/* build info — stamped by the Pages deploy workflow before the build; "dev" when unstamped */
+/* build info: `npm run build` stamps it into dist/index.html (vite.config.ts); "dev" when unstamped */
 window.__MCMP_BUILD__ = /*BUILD*/ {version:"dev",sha:"local",url:"#",date:"",msg:""};
 </script>
 <script type="module" src="/src/main.ts"></script>

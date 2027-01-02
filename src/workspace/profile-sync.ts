@@ -1,6 +1,6 @@
 /*
- * Connects the profile sync to the app. Every function here does nothing unless the cloud adapter
- * has a profile store and a writer is signed in, so Firebase and local modes never change.
+ * Connects the profile sync to the app. Every function here does nothing unless a writer is signed in,
+ * so local mode never changes.
  */
 import { $input } from '../dom';
 import { createProfileSync, type ProfileSync } from '../state/profile-sync';

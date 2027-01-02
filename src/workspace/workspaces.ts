@@ -13,7 +13,7 @@ import { setWsStatus, updateWsTitle } from '../ui/status';
 import { drawMini } from '../viewport/minimap';
 import { processImage } from '../viewport/process-image';
 import { captureWorkspace, store } from './autosave';
-import { loadFromSource, loadRepoImage, publishImage } from './images';
+import { isLoadingImage, loadFromSource, loadRepoImage, publishImage } from './images';
 import { forgetWorkspace, noteBookmark, restoreBookmark } from './profile-sync';
 
 const LAST_WS_KEY = 'mcmp_last_ws';
@@ -24,9 +24,21 @@ function detach() {
   if (session.cloud) { session.cloud.live.leave(); session.peers = {}; renderPeerList(); }
 }
 
-/** Show a saved or remotely changed document. Touches shared project settings only. */
+/** Let go of the open workspace. What is on screen stays, as unsaved work. */
+function closeWorkspace() {
+  detach();
+  session.wsId = ''; session.wsOwner = ''; session.pendingView = null;
+  localStorage.removeItem(LAST_WS_KEY); updateWsTitle(''); applyRoleUI(); updateConn();
+}
+
+/** Show a saved or remotely changed document. Touches shared project settings only. Null: it was deleted. */
 function applyWorkspace(w: StoredWorkspace | null) {
-  if (!w) return;
+  if (!w) {
+    closeWorkspace();
+    setWsStatus('This workspace was deleted.');
+    void refreshWsList();
+    return;
+  }
   session.applying = true;
   applyWorkspaceDocument(project, w);
   session.wsOwner = w.owner || '';
@@ -35,7 +47,7 @@ function applyWorkspace(w: StoredWorkspace | null) {
   processImage(); drawMini(); renderColumn(); applyRoleUI();
   session.applying = false;
   // load the workspace's shared image (if any, and not already loaded)
-  if (w.imagePath && w.imagePath !== project.imagePath) loadRepoImage(w.imagePath, 'keep');
+  if (w.imagePath && w.imagePath !== project.imagePath && !isLoadingImage(w.imagePath)) loadRepoImage(w.imagePath, 'keep');
 }
 
 export async function refreshWsList(): Promise<void> {
@@ -49,13 +61,14 @@ async function createWorkspace(defaultName: string) {
   if (!canWrite()) { setWsStatus(`Sign in with ${signInChoices()} to save.`); return; }
   const typed = prompt('Name this workspace:', defaultName); if (typed === null) return;
   const name = typed.trim() || defaultName, { cloud } = session;
+  detach(); // from the workspace this may be a copy of, before its updates could land in the new one
   const id = store().newId?.() ?? 'ws_' + Math.random().toString(36).slice(2, 9);
   session.wsId = id; session.wsOwner = cloud ? ownerKey() : '';
   noteBookmark(id, ui.bookmark); // a copy keeps it
   localStorage.setItem(LAST_WS_KEY, id);
   await store().save(id, captureWorkspace(name));
   await refreshWsList(); updateWsTitle(name); applyRoleUI();
-  if (cloud) { unsubscribeWs?.(); unsubscribeWs = cloud.store.subscribe(id, applyWorkspace); cloud.live.join(id, handlePeers); }
+  if (cloud) { unsubscribeWs = cloud.store.subscribe(id, applyWorkspace); cloud.live.join(id, handlePeers); }
   setWsStatus('Created — changes save automatically.'); updateConn();
 }
 
@@ -74,17 +87,10 @@ function newWorkspaceFromCurrentImage() {
   createWorkspace(def);
 }
 
-/** Detach from any open workspace so the next image load is a fresh one. */
-function beginNewWorkspace() {
-  detach();
-  session.wsId = ''; session.wsOwner = ''; session.pendingView = null;
-  localStorage.removeItem(LAST_WS_KEY); updateWsTitle(''); applyRoleUI(); updateConn();
-}
-
-/** Loading a local file starts a new workspace. */
+/** Loading a local file starts a new workspace: the open one is let go first. */
 export function loadFile(file: File | undefined): void {
   if (!file || !file.type.startsWith('image/')) return;
-  beginNewWorkspace();
+  closeWorkspace();
   project.imagePath = ''; session.imageName = file.name;
   const img = new Image();
   img.onload = async () => {
@@ -97,7 +103,7 @@ export function loadFile(file: File | undefined): void {
 }
 /** So does picking an image from the shared library. */
 export function loadSharedImage(path: string): void {
-  beginNewWorkspace();
+  closeWorkspace();
   loadRepoImage(path, 'new', newWorkspaceFromCurrentImage);
 }
 
@@ -130,10 +136,11 @@ async function deleteCurrentWorkspace() {
   const typed = prompt('This permanently deletes “' + nm + '” for everyone.\nType the workspace name to confirm:');
   if (typed === null) return;
   if (typed.trim() !== nm) { setWsStatus('Name didn’t match — not deleted.'); return; }
-  await store().remove(session.wsId);
-  forgetWorkspace(session.wsId);
-  localStorage.removeItem(LAST_WS_KEY); session.wsId = ''; session.wsOwner = '';
-  await refreshWsList(); updateWsTitle(''); applyRoleUI(); setWsStatus('Deleted “' + nm + '”.');
+  const id = session.wsId;
+  await store().remove(id);
+  forgetWorkspace(id);
+  if (session.wsId === id) closeWorkspace();
+  await refreshWsList(); setWsStatus('Deleted “' + nm + '”.');
 }
 
 export function initWorkspaceControls(): void {

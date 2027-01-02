@@ -1,9 +1,9 @@
-import { REPO } from '../config';
 import { $, collist } from '../dom';
 import { guessMaps } from '../engine/fit';
 import { project, SAMPLE_PRESET } from '../state/project-settings';
 import { session } from '../state/session';
 import { applySavedView, ui } from '../state/ui-settings';
+import type { SharedImage } from '../storage/types';
 import { renderColumn } from '../ui/column-list';
 import { updateBmBtn } from '../ui/column-menus';
 import { syncProjectInputs } from '../ui/controls';
@@ -43,57 +43,36 @@ export function loadFromSource(img: HTMLImageElement, mode: LoadMode): void {
   }
 }
 
-/* ---- shared image library: the cloud adapter's, else the GitHub repo ---- */
-const contentsUrl = (path: string) => `https://api.github.com/repos/${REPO.owner}/${REPO.name}/contents/${path}`;
-const rawUrl = (path: string) => `https://raw.githubusercontent.com/${REPO.owner}/${REPO.name}/${REPO.branch}/${path}`;
+/* ---- shared image library: the cloud adapter's. Local mode has none. ---- */
+export const listRepoImages = async (): Promise<SharedImage[]> => session.cloud?.images.list() ?? [];
 
-export async function listRepoImages(): Promise<{ path: string; name: string }[]> {
-  if (session.cloud?.images) return session.cloud.images.list();
-  const r = await fetch(`${contentsUrl(REPO.dir)}?ref=${REPO.branch}`);
-  if (r.status === 404) return [];
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const files: { type: string; path: string; name: string }[] = await r.json();
-  return files.filter(f => f.type === 'file' && /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name));
-}
+/** The shared image on its way, so that a workspace update which arrives meanwhile does not load it twice. */
+let loading = '';
+export const isLoadingImage = (path: string) => loading === path;
 
 export function loadRepoImage(path: string, mode: LoadMode, onLoaded?: () => void): void {
+  const failed = () => setWsStatus('Could not load shared image: ' + path);
+  const url = session.cloud?.images.url(path);
+  if (!url) { failed(); return; }
+  const done = () => { if (loading === path) loading = ''; };
   const img = new Image(); img.crossOrigin = 'anonymous';
   img.onload = () => {
+    done();
     project.imagePath = path; session.imageName = path.split('/').pop()!;
     loadFromSource(img, mode);
     onLoaded?.();
   };
-  img.onerror = () => setWsStatus('Could not load shared image: ' + path);
-  img.src = session.cloud?.images?.url(path) ?? rawUrl(path);
+  img.onerror = () => { done(); failed(); };
+  loading = path;
+  img.src = url;
 }
-
-const blobToB64 = (blob: Blob) => new Promise<string>((res, rej) => {
-  const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob);
-});
 
 /** Add the just-loaded local image to the shared library, as the signed-in user. */
 export async function publishImage(blob: Blob, fileName: string): Promise<void> {
-  const library = session.cloud?.images;
-  if (library) {
-    try {
-      const { path, name } = await library.upload(blob, fileName);
-      project.imagePath = path; session.imageName = name;
-      $('srcInfo').textContent = `Image: ${name}`;
-    } catch (e: any) { setWsStatus('Publish failed: ' + e.message); }
-    return;
-  }
-  const token = (localStorage.getItem('mcmp_gh_token') || '').trim(); // OAuth token from GitHub sign-in
-  if (!token) { setWsStatus('Sign in with GitHub to publish.'); return; }
-  const name = (fileName || 'image.png').replace(/[^\w.\-]+/g, '_');
-  const api = contentsUrl(`${REPO.dir}/${encodeURIComponent(name)}`);
-  const headers = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
-  setWsStatus('Publishing ' + name + '…');
+  if (!session.cloud) return;
   try {
-    let sha: string | undefined; const g = await fetch(api + '?ref=' + REPO.branch, { headers }); if (g.ok) { sha = (await g.json()).sha; }
-    const content = await blobToB64(blob);
-    const res = await fetch(api, { method: 'PUT', headers, body: JSON.stringify({ message: 'Add map-art image ' + name, content, branch: REPO.branch, sha }) });
-    if (!res.ok) { throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 140)); }
-    project.imagePath = REPO.dir + '/' + name; session.imageName = name;
-    $('srcInfo').textContent = `Image: ${project.imagePath}`;
+    const { path, name } = await session.cloud.images.upload(blob, fileName);
+    project.imagePath = path; session.imageName = name;
+    $('srcInfo').textContent = `Image: ${name}`;
   } catch (e: any) { setWsStatus('Publish failed: ' + e.message); }
 }

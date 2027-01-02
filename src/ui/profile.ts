@@ -1,5 +1,6 @@
 import { $, $input, closest } from '../dom';
 import { userColor } from '../state/identity';
+import { PRESENCE_COLORS } from '../state/presence-colors';
 import { session } from '../state/session';
 import { loadProfile, setCursorColor, setDisplayName, ui } from '../state/ui-settings';
 import { scheduleRender } from '../viewport/render';
@@ -8,9 +9,6 @@ import { noteProfile } from '../workspace/profile-sync';
 import { updateBmBtn } from './column-menus';
 import { updateConn } from './connection';
 import { renderPeerList } from './peers';
-
-// distinct, well-separated highlight colours (kept in-window, no native picker)
-const PRESENCE_COLORS = ['#ff5d5d', '#ffa94d', '#ffd43b', '#a9e34b', '#51cf66', '#20c997', '#3bc9db', '#4dabf7', '#748ffc', '#b197fc', '#f06595', '#e8590c'];
 
 const peerColors = () => new Set(Object.values(session.peers).map(p => (p.color || '').toLowerCase()));
 

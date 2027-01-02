@@ -94,9 +94,10 @@ export function render(): void {
 /** Remember zoom + pan + selected column for this workspace. */
 let viewSaveTimer: number | undefined;
 function saveViewSoon() {
-  if (!session.wsId || !raster.baseIdx) return;
+  const id = session.wsId;
+  if (!id || !raster.baseIdx) return;
   clearTimeout(viewSaveTimer);
-  viewSaveTimer = window.setTimeout(() => { saveView(ui, session.wsId); noteView(session.wsId); }, 500);
+  viewSaveTimer = window.setTimeout(() => { if (session.wsId === id) { saveView(ui, id); noteView(id); } }, 500);
 }
 
 /** Skip / done map overlays. */
