@@ -7,7 +7,7 @@ image, it dithers the image against the Minecraft map-colour palette, and it pro
 per-block build plan plus the navigation tools you need to actually execute the build in
 survival mode.
 
-Live at **https://fairground-co.github.io/ks-mappainter/**. MIT licensed, public repo.
+Hosted at **https://fg-labs-mappainter.web.app/**. MIT licensed, public repo.
 
 ## Who it is for
 
@@ -41,7 +41,7 @@ done/skip progress tracker.
 
 **Materials planning.** A shopping list of blocks and counts for the whole build.
 
-**Collaboration.** Shared workspaces on Firebase, GitHub sign-in, per-session presence
+**Collaboration.** Shared workspaces, Google or GitHub sign-in with an editor list, per-session presence
 (so one account can collaborate with itself across tabs), peer cursors, a presence avatar
 stack, and join/leave notifications. Guests get read-only access.
 
@@ -59,9 +59,9 @@ Three strands, tracked as seven epics on
 2. **Design system** — token contract adoption and a full React rewrite on
    `@fairground-co/core` primitives, plus feeding this app's genuinely novel UI back into
    the shared component set (epics C, D, E).
-3. **Backend** — getting off the three stores the app fell into (git for images, RTDB
-   because Firestore was misprovisioned, `localStorage` for profiles *and an OAuth
-   token*) and onto Firestore + Storage (epics F, G).
+3. **Backend** — off the three stores the app fell into (git for images, the Realtime
+   Database, `localStorage` for profiles *and an OAuth token*) and onto PostgreSQL behind
+   `mappainter-api`, a storage bucket and `@fairground-co/live` (epic #51).
 
 ## Constraints that shape the work
 
@@ -69,9 +69,9 @@ Three strands, tracked as seven epics on
   byte-identical through the rewrite.
 - **The engine is not the target.** Palette, dithering and materials logic are pure
   computation and correct. The UI layer and the persistence layer are what change.
-- **It is public, which is currently load-bearing** — the image library is fetched
-  unauthenticated from `raw.githubusercontent.com`. That also blocks the shared CI actions
-  (#46). Both resolve when image blobs move to Storage (#40).
+- **It is public**, and has to stay so while the old GitHub Pages site is up: that site loads
+  its images unauthenticated from `raw.githubusercontent.com`. Being public also blocks the
+  shared CI actions (#46).
 - **No brand.** Contract tokens and core's neutral tier only. If you are typing a hex,
   you are doing it wrong (`docs/consuming.md` invariant 2).
 

@@ -22,7 +22,9 @@ Design-system rules live in **`fairGround-co/design-system` → `docs/consuming.
 
 A single-page Minecraft map-art build guide: load an image, dither it against the
 Minecraft map palette, and get a per-block build guide plus survival-mode navigation
-tools. Deployed to GitHub Pages at https://fairground-kyle.github.io/ks-mappainter/.
+tools. It is hosted on Firebase Hosting, site `fg-labs-mappainter` in the `fairground-labs`
+project: https://fg-labs-mappainter.web.app/. The rules for that shared project are in
+`fairGround-co/ops` → `docs/labs-hosting.md`.
 
 It is **Kyle's personal utility** (the `ks-` prefix), not a fairGround product or client
 work. That matters for one live decision: it consumes the design system's **neutral
@@ -70,76 +72,69 @@ false. Act accordingly: the discipline is manual, so it is on you.
 ## Repo layout
 
 ```
-index.html    page markup + the /*BUILD*/ stamp; loads src/main.ts
+index.html    page markup + the /*BUILD*/ marker; loads src/main.ts
 src/          the app, as TypeScript ES modules
   engine/     palette, CIELAB matching, dithering — no DOM
   state/      project-settings (shared), ui-settings (per user), session (this tab)
-  storage/    store/presence/auth interfaces, plus the local and Firebase adapters
+  storage/    store/presence/auth interfaces; the API adapter, live presence, the local fallback
   viewport/   canvas, minimap, pan/zoom
   ui/         sidebar, panels, menus
   workspace/  open/save/autosave, image library, cloud connection
 tests/        Vitest unit tests
 server/       mappainter-api (Cloud Run + PostgreSQL), its own npm package — see server/README.md
-dist/         build output — git-ignored; what Pages publishes
+  scripts/    migrate-mcmappainter.ts, the one-time copy of the old data
 palette.json  the Minecraft map-colour palette — DATA, not code
-firebase/     RTDB security rules: database.rules.json (mcmappainter, live today) and
-              fg-labs-mappainter.database.rules.json (the new sandbox); firebase.json names only the new one
+firebase/     RTDB rules: fg-labs-mappainter.database.rules.json (deployed through firebase.json)
+              and database.rules.json (the old mcmappainter project)
 examples/     regression fixtures + a legacy palette
-images/       user-uploaded map art, committed by the app itself — see below
-.github/      one workflow: the Pages deploy
+images/       the old site's image library — see hazard 1
 ```
 
-The toolchain is Vite + TypeScript + Vitest (#54); Node 22.12 or newer. There is no React yet.
+The toolchain is Vite + TypeScript + Vitest. There is no React UI yet; `react` is installed only
+because `@fairground-co/live` needs it.
 
 ```
+export NODE_AUTH_TOKEN=$(gh auth token)   # needs read:packages, for @fairground-co/*
 npm ci
-npm run dev         dev server
+npm run dev         dev server; sends /api to a mappainter-api on 127.0.0.1:8080
 npx tsc --noEmit    type check
-npm test            unit tests
+npm test            unit tests, one of which builds the app
 npm run build       writes dist/
 ```
 
-`server/` has its own `npm ci`, `npx tsc --noEmit`, `npm test` and `npm run build`. It needs a
-`NODE_AUTH_TOKEN` with `read:packages` and a local PostgreSQL 18. Keep `@fairground-co/*` out of the
-root `package.json`: the Pages deploy has no token for them.
-
-`deploy.yml` runs `npm ci`, the tests and the build on every push to `main`, then publishes
-`dist/`. The source `index.html` does not run unbuilt.
+`server/` has its own copy of the same commands and needs a local PostgreSQL 18. There are no
+GitHub workflows: nothing tests or deploys on push, so run both sets yourself. Keep the token out of
+`.npmrc`, which is tracked.
 
 ## Repo-specific hazards
 
-1. **The app writes to its own git repo.** `publishImage` (`src/workspace/images.ts`) PUTs user images to the
-   GitHub contents API and commits to `main` as `Add map-art image <name>`. That is data
-   files in git — on ops' `Never` list — and it works only because `enforce_admins` is
-   false. Tracked as #34, replaced by #40/#41. Do not build on it.
+1. **The old GitHub Pages site is still up as the fallback**, at
+   https://fairground-kyle.github.io/ks-mappainter/. It loads `images/*.png` from `main` and uses the
+   `mcmappainter` Firebase project. Keep `images/` and `firebase/database.rules.json` until Kyle
+   approves retiring it (#57). Nothing in the app reads or writes either.
 
-2. **A `public_repo` OAuth token sits in `localStorage`** as `mcmp_gh_token`, because of
-   (1). Write scope over every public repo the user owns. Tracked as #43 — it gets
-   *deleted*, not mitigated, once #40 lands.
+2. **Import only `/presence` and `/protocol` from `@fairground-co/live`** in the app. `/doc` brings in
+   Yjs and Firestore. The build fails if either reaches the bundle (`vite.config.ts`).
 
-3. **The repo being public is load-bearing for the app.** `rawUrl` (`src/workspace/images.ts`) fetches the
-   image library unauthenticated from `raw.githubusercontent.com`. Going private breaks
-   the image library until #40 moves blobs to Firebase Storage. This interacts with #46 —
-   read both before touching either.
+3. **The Realtime Database is `fg-labs-mappainter`.** `fairground-labs-default-rtdb` is reserved for
+   other apps: never read it, write it or deploy rules to it.
 
-4. **Firestore on the `mcmappainter` project is in legacy Datastore mode**, which is why
-   the app uses Realtime Database. It is a workaround, documented in `src/storage/firebase-adapter.ts`,
-   not a preference. Tracked as #38.
+4. **`workspaceRev/{id}` is a change counter, not the workspace's revision.** Fetch the workspace
+   again when it moves; null means deleted (`src/storage/live-presence.ts`).
 
-5. **The Firebase project is still named `mcmappainter`** — the repo was renamed
-   2026-07-09 and the project was not. #35.
+5. **Anything another person sent is text, never markup**: use `escapeHtml` (`src/ui/status.ts`)
+   before putting it in `innerHTML`.
 
-6. **Commit messages are not yet conventional.** They must be from now on (`feat:`,
-   `fix:`, `docs:`, `chore:`, `refactor:`, `!` for breaking). The enforcing hook is #9,
-   which is blocked by #46 — so until then this is manual discipline, and #11
-   (release-please) depends on the history being parseable.
+6. **Conventional commits are manual discipline** (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`,
+   `!` for breaking). The enforcing hook is #9, which is blocked by #46, and release-please (#11)
+   needs a history it can parse.
 
 ## Versioning today
 
-`deploy.yml` stamps `v1.0.<git rev-list --count HEAD>` into the `/*BUILD*/` marker at
-deploy time. That is a **build number, not a version**: it moves on docs commits and on
-the app's own image commits, it cannot express a breaking change, and it is recorded
-nowhere. Replacing it with release-please is #11.
+`npm run build` stamps `v1.0.<git rev-list --count HEAD>` into the `/*BUILD*/` marker of
+`dist/index.html`. That is a **build number, not a version**: it moves on docs commits, it cannot
+express a breaking change, and it is recorded nowhere. It needs a full clone. Replacing it with
+release-please is #11.
 
 ## Before you finish
 

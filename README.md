@@ -8,15 +8,14 @@ Drop in an image and the app dithers it to the real Minecraft map palette, then 
 zoomable, pannable block grid with per-block material info, a chunk-by-chunk column build
 list, a materials shopping list, and PNG export.
 
-**Live app:** https://fairground-kyle.github.io/ks-mappainter/
+**Live app:** https://fg-labs-mappainter.web.app/, also reached from
+https://labs.fairground.consulting/mappainter/
 
 ## Features
 
-- **Load any image** — drag & drop, file picker, or the built-in sample. Automatic
-  Floyd–Steinberg / ordered dithering to the Minecraft palette (no external pre-processing).
-  The **Sample** button loads the original pre-dithered art at the original app's exact
-  settings (12×6 maps, zoom 8, world origin −26176/6208, nearest-match) — a verified
-  pixel-perfect, block-aligned reproduction of the legacy Cloud Storage version.
+- **Load any image** — drag & drop a file, or start a workspace from an upload or the shared image
+  library. Automatic Floyd–Steinberg / ordered dithering to the Minecraft palette (no external
+  pre-processing).
 - **Adjustable map size** — set how many maps wide × tall (1 map = 128×128 blocks) with
   contain / cover / stretch fit.
 - **Modern palette** — all 61 paintable map colours of current Minecraft (Java 1.21.x),
@@ -24,7 +23,7 @@ list, a materials shopping list, and PNG export.
   moss and the deepslate family.
 - **Block preferences** — for every map colour, rank the blocks you'd use in preference
   order (preferred + backups) and exclude any you don't have. A fully-excluded colour is
-  dropped from matching. Choices persist in your browser. The guide, tooltips and shopping
+  dropped from matching. Choices are saved with the workspace. The guide, tooltips and shopping
   list all follow your picks; the block inspector tooltip shows the alternatives.
 - **Fast viewport rendering** — renders only what's visible, so it stays smooth at any zoom
   even on multi-map builds (the original redrew every pixel every frame).
@@ -36,94 +35,65 @@ list, a materials shopping list, and PNG export.
   → clear**. Done/skip are shown on the canvas and minimap with a progress count; skipped
   maps are excluded from the shopping list.
 - **Materials shopping list** — total blocks per material, stack count, across painted maps.
-- **Saved workspaces** — save your settings, block preferences, and done/skip progress as
-  named workspaces and reload them from a dropdown. Works locally out of the box; with a
-  Firebase config it becomes shared cloud storage (see below).
-- **Multi-user presence** *(with Firebase)* — when several people open the same workspace,
-  each person's highlighted column shows live in their own colour, and an online list shows
-  who's working where. Presence **auto-idles after 15 min** without touching the map (so a
-  long-open tab stops showing a stale column), and an optional **"I'm in Minecraft" toggle**
-  lets people flag that they're actually in-game (Realms can't report this automatically).
+- **Shared workspaces** — settings, block preferences and done/skip progress are saved as you
+  go. When someone else saves, your copy updates within moments and your own zoom, position and
+  selected column stay where they were.
+- **Live presence** — everyone in a workspace sees the others' highlighted columns in their own
+  colours, and a list of who is online. It **goes idle after 15 min** without touching the map, and
+  an optional **"I'm in Minecraft" toggle** says that you are actually in-game.
+- **Your settings follow you** — name, colour, bookmarks and the view of each workspace are kept
+  with your account.
 - **Export** — the dithered result at 1× (1 px per block) or the current view as PNG.
 
-## Usage
+## Who can do what
 
-To run it locally you need [Node.js](https://nodejs.org/) 22.12 or newer:
+| | Open workspaces, see others live | Create, edit, upload images |
+|---|---|---|
+| **Editor**: signed in with Google or GitHub, and on the editor list | yes | yes |
+| **Guest**: "Continue as guest" | yes | no |
+| **Signed in, but not on the list** | view only, without live updates | no |
+
+Only the person who created a workspace, or an admin, can delete it. An admin adds people to the
+editor list by email address (for Google) or GitHub user id; see
+[`server/README.md`](server/README.md). Signing in with GitHub shares who you are and nothing else:
+the app asks for no access to your repositories.
+
+## How it is built
+
+- **The page** is a static Vite + TypeScript build on Firebase Hosting.
+- **`mappainter-api`** ([`server/`](server/README.md)) is a Cloud Run service at `/api` on the same
+  address. It keeps workspaces, profiles and the editor list in PostgreSQL, and images in a private
+  Cloud Storage bucket. Every write is checked there.
+- **Live presence** uses `@fairground-co/live/presence` over the app's own Firebase Realtime
+  Database, which also tells open tabs when a workspace has been saved. It holds no workspace data.
+
+If the cloud cannot be reached, the app falls back to workspaces in the browser's own storage and
+says so in the badge at the top right.
+
+## Development
+
+You need [Node.js](https://nodejs.org/) 24.12 or newer, and a GitHub token with the `read:packages`
+scope, because the `@fairground-co/*` packages are private:
 
 ```bash
+export NODE_AUTH_TOKEN=$(gh auth token)   # gh auth refresh -s read:packages, if it lacks the scope
 npm ci
 npm run dev      # local dev server; open the URL it prints
 npm test         # unit tests
 npm run build    # production build in dist/
 ```
 
-Opening `index.html` directly does not work; it needs the dev server or a build.
+npm reads the token only if your own `~/.npmrc` has this line. Never put a token in the
+repo's `.npmrc`.
 
-## Optional: shared workspaces + multi-user (Firebase)
+```ini
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+```
 
-Saved workspaces work locally (browser storage) with no setup. To make them shared across
-people and devices — and to enable live multi-user presence — add a Firebase project. This app
-uses only the **Realtime Database** (both workspaces *and* presence live there) plus
-**Authentication**, and avoids Firestore, Cloud Storage, and Cloud Functions — so it stays within
-the **free tier**. (If your project already has billing enabled it'll be on the **Blaze** plan,
-which *includes* that same free tier — this app's usage is negligible, so it's effectively $0.
-Set a GCP **budget alert** for peace of mind.) Note: you do **not** need Firestore — if the
-console shows Firestore in "Datastore mode" (common on old App Engine projects), ignore it.
-
-**Access model:** users **sign in with GitHub** to create/edit shared workspaces and publish
-images; that same sign-in also provides the repo token for publishing (no manual PAT). Anyone
-can instead **continue as a guest** for read-only viewing — guests can open workspaces and watch
-others' highlighted columns, but can't save, edit, or publish.
-
-1. In the [Firebase console](https://console.firebase.google.com/), use your existing project
-   (e.g. `ks-mappainter`) or create one.
-2. Enable **Realtime Database**, and two sign-in methods under **Authentication → Sign-in
-   method**: **Anonymous** (for guests) and **GitHub**.
-   - GitHub requires a **GitHub OAuth App**: GitHub → Settings → Developer settings → OAuth Apps
-     → *New OAuth App*. Set the **Authorization callback URL** to the value Firebase shows when
-     you enable the GitHub provider (e.g. `https://<project>.firebaseapp.com/__/auth/handler`).
-     Copy the **Client ID** + **Client secret** into Firebase's GitHub provider config.
-3. Apply the security rules: Realtime Database → **Rules** → paste [`firebase/database.rules.json`](firebase/database.rules.json)
-   → Publish. They allow **read** for any signed-in user (incl. guests) and **write** only for
-   GitHub users (`sign_in_provider == github.com`), for both `workspaces` and `presence`.
-4. Project settings → *Your apps* → **Web app** → copy the config object, and paste it into
-   `src/config.ts` as the value of `FIREBASE_CONFIG`:
-   ```ts
-   export const FIREBASE_CONFIG: FirebaseConfig | null = { apiKey: '…', authDomain: '…', projectId: '…', databaseURL: '…', appId: '…' };
-   ```
-   Set it to `null` for local-only.
-   (Make sure `databaseURL` is present — it appears once Realtime Database is enabled.)
-5. *(Recommended)* GCP Console → **Billing → Budgets & alerts** → create a small budget (e.g. $1)
-   so you're emailed if usage ever leaves the free tier.
-
-That's it. With a config present, the app prompts each visitor to sign in with GitHub or continue
-as a guest; GitHub users read/write shared workspaces and see each other's highlighted columns in
-real time. A **connection badge** in the header (and an LED in the column control-pad) always
-shows the current state (Local only / Connecting / Cloud ready / Live · N online / Cloud
-offline) — the fallback to local is never silent.
-
-### Shared image library (in the repo)
-
-So collaborators load the *identical* source image, images are stored in the repo's
-[`images/`](images/) folder rather than in the database (keeps Firebase on the free tier).
-
-- **Pick** an existing shared image from the dropdown in the *Image* section.
-- **Publish** the current image with *Publish current image to repo…*. This commits it to
-  `images/` via the GitHub Contents API. It needs a **fine-grained personal access token**
-  with *Contents: Read & write* on this repo, entered under *GitHub upload token* — it's kept
-  only in your browser (localStorage) and never committed. Only the person publishing needs a
-  token; everyone else just loads the already-committed images (public, no token).
-- Workspaces store the image's repo **path**, so opening a shared workspace auto-loads its
-  image. Locally-loaded files stay private until you publish them.
-
-**Collaborators can contribute their own images too.** To create a new workspace with their own
-image, a collaborator just needs an authenticated GitHub account with write access to this repo:
-the owner adds them as a repo **collaborator** (Settings → Collaborators), and they use their own
-fine-grained token in the *GitHub upload token* field. Viewing already-published images needs no
-token at all.
-
-This is a low-volume, one-time-ish action (a handful of images), so a PAT is the simplest safe
-approach without standing up an OAuth backend.
+The dev server passes `/api` on to `http://127.0.0.1:8080`, so run `mappainter-api` there
+([`server/README.md`](server/README.md)). To work without a backend, put
+`<script>window.__MCMP_API__ = null</script>` in `index.html` above the other scripts: workspaces then
+stay in your browser. Opening `index.html` directly does not work.
 
 ## How it works
 
@@ -141,11 +111,11 @@ optional error-diffusion dithering. Colour/block RGB data is sourced from the Mi
 | `index.html` | Page markup; loads `src/main.ts`. |
 | `src/` | The app: dithering engine, state, storage, canvas viewport and UI. |
 | `tests/` | Unit tests (Vitest). |
+| `server/` | `mappainter-api`, and the one-time copy of the old data. |
 | `palette.json` | Source palette (`{id, name, rgb, blocks}` per colour), bundled at build time. |
 | `examples/` | Sample image, the original prototype, and the legacy 1.18 palette for reference. |
-| `images/` | Shared map-art library, committed by the app itself (being retired — see below). |
-| `firebase/` | Realtime Database security rules. |
-| `.github/` | The GitHub Pages deploy workflow. |
+| `images/` | The old version's image library, kept until that version is retired. The app does not use it. |
+| `firebase/`, `firebase.json` | Realtime Database security rules, and the Hosting site. |
 
 To change the palette, edit `palette.json` and rebuild.
 
@@ -160,11 +130,9 @@ To change the palette, edit `palette.json` and rebuild.
 | `SESSION_HANDOFF.md` | Current state and what to pick up next. |
 | `CHANGELOG.md` | Release history. |
 
-This app is **mid-migration** onto the fairGround platform — the build system is in place; the shared
-design system and a backend move off git and Realtime Database. Work is tracked on
+The next step is a React rewrite on the shared design system. Work is tracked on
 [Project #7](https://github.com/users/fairGround-co/projects/7); read `AGENTS.md` and
-`SESSION_HANDOFF.md` before starting anything. Several things documented above (the
-in-repo image library and its token flow especially) are being replaced.
+`SESSION_HANDOFF.md` before starting anything.
 
 ## License
 

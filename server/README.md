@@ -1,15 +1,14 @@
 # mappainter-api
 
 The Cloud Run API behind MC Map Painter: workspaces, the image library, per-user profiles and live
-session tokens. It is a package of its own so that the root `npm ci` needs no private registry.
-Nothing is deployed yet (#53, #57).
+session tokens. Nothing is deployed yet (#57).
 
 ```sh
 export NODE_AUTH_TOKEN=$(gh auth token)   # needs read:packages, for @fairground-co/*
 npm ci
 npx tsc --noEmit
 npm test        # needs a local PostgreSQL 18 where you are a superuser; see below
-npm run build   # dist/main.js and dist/migrate.js
+npm run build   # dist/main.js, dist/migrate.js and dist/migrate-mcmappainter.js
 ```
 
 The tests use `DATABASE_URL`, or the socket in `/var/run/postgresql` without it. They fail, not
@@ -74,12 +73,11 @@ workspace at a time. Each write, like the one that ends live sessions, is waited
 
 The rules are in `../firebase/fg-labs-mappainter.database.rules.json`, and `../firebase.json` names
 the instance and the Hosting site (ops `docs/labs-hosting.md`). `../firebase/database.rules.json` is
-the old `mcmappainter` project's. Neither is deployed by CI, and the new ones not at all yet (#53).
+the old `mcmappainter` project's. Neither is deployed by CI.
 
 **Same origin only.** The API sends no CORS headers, and the app loads images with
-`crossOrigin="anonymous"` to read their pixels. So serve `/api/**` from the page's own origin and set
-`baseUrl: ''` in `window.__MCMP_API__`: a Firebase Hosting rewrite in production, or a Vite dev proxy
-(`server.proxy`) locally.
+`crossOrigin="anonymous"` to read their pixels. So serve `/api/**` from the page's own origin: through the
+Firebase Hosting rewrite in production, and the Vite dev proxy locally (to port 8080).
 
 ## Schema
 
@@ -110,3 +108,25 @@ these; with neither, the upgrade is refused and nothing changes:
   This has not been run against AlloyDB yet; check that the job's log shows a new dump of `mappainter`.
 
 If a backup fails, the database stays closed: run `upgrade` again, or `reopen` to let the old API resume.
+
+## Copying the old data
+
+`scripts/migrate-mcmappainter.ts` copies the workspaces and images of the old `mcmappainter` project,
+once, for #57. Export its Realtime Database as JSON (all of it, or `/workspaces`), then from `server/`:
+
+```sh
+npm run build
+node dist/migrate-mcmappainter.js --backup export.json --dry-run   # checks everything, writes nothing
+DATABASE_URL=… ASSETS_BUCKET=fg-labs-mappainter-assets node dist/migrate-mcmappainter.js --backup export.json
+```
+
+`DATABASE_URL` needs the same rights as the API's login, and the schema must be open (`migrate reopen`).
+Images come from `../images`, or `--images-dir`. Keep the export out of git.
+
+- **If any record is invalid or its image is missing, it lists them all and writes nothing.**
+- **It can be run again.** New ids are derived from the old ones, so what is already there stays as it
+  is, edits included. A workspace deleted since would come back.
+- **It prints** the old and new id of each workspace, the counts, and how many workspaces are linked to
+  their image. It exits with 1 if a link differs.
+- **Migrated workspaces have no owner**, so only an admin can delete them. The old owner's GitHub login
+  is shown in the printed list and not stored.

@@ -1,6 +1,6 @@
 # Session handoff — current state
 
-*Updated 2026-12-31. This file points at the issue list; it never carries a parallel
+*Updated 2027-01-02. This file points at the issue list; it never carries a parallel
 backlog (ops `AGENTS.md` coordination rule 1). If it disagrees with the board, the board
 is right.*
 
@@ -20,56 +20,42 @@ Kyle's decisions of 2026-12-31 are recorded in #51. In short:
 
 ## Where the repo stands
 
-- **#54 is done in PR #58:** Vite + TypeScript + Vitest, with `index.html` split into modules
-  under `src/`. Behaviour is unchanged. The layout and commands are in `AGENTS.md`.
-- **#55 adds `server/` (`mappainter-api`) and `src/storage/api-adapter.ts`.** Nothing is
-  deployed. The app uses the API only when the page sets `window.__MCMP_API__`
-  (`src/config.ts`), which GitHub Pages does not. Commands and endpoints: `server/README.md`.
-- `server/` is its own package because it needs the private registry. Keep `@fairground-co/*`
-  out of the root `package.json` until #57: the Pages deploy has no token for it.
-- **#59 adds Google sign-in and profile sync** for the API mode. `src/state/profile-sync.ts` holds the
-  save rules (debounced; `PATCH /api/profile` with only what changed; unsent changes per tab); `src/workspace/profile-sync.ts` connects them to
-  the UI. Not tried against a real Firebase project. The Google, GitHub, LP Microsoft Entra and
-  Anonymous providers are already enabled on `fairground-labs`; the Hosting site's authorized domain
-  and #53/#57 remain.
-- **#62 adds the editor allowlist** (`allowed_editors`): who may write in the API mode, checked on every
-  request. A signed-in person who is not on it has the session role `viewer`. #53 has to name the first
-  admin; how, and how to back up before an upgrade, is in `server/README.md`. The backup through the
-  org's Cloud Run job and the revocation against a real Realtime Database are untried.
-- **#63 lets the allowlist hold GitHub user ids** (`github:<number>`) beside email addresses, for editors
-  who sign in only with GitHub. Before the cutover (#57), look up each one's id and add it
-  (`server/README.md`). Not tried against a real Firebase GitHub sign-in yet: check on
-  `fairground-labs` that the token has `firebase.identities["github.com"]`.
-- **#56 part 1 is the server side:** the API publishes `workspaceRev/{id}`, and
-  `firebase/fg-labs-mappainter.database.rules.json` and `firebase.json` exist. Nothing is deployed.
-- The live backend is still the `mcmappainter` Firebase project, and images are still committed to
-  `images/`.
-- Still deployed at https://fairground-kyle.github.io/ks-mappainter/. Pages now publishes the
-  built `dist/`.
-- **No automated review gates.** `deploy.yml` runs the tests on pushes to `main`, but nothing
-  runs on PRs.
+- **The code for Phase 1 is complete** with #56 part 2 and the #57 changes: the app uses
+  `mappainter-api` and `@fairground-co/live/presence` by default, and nothing in it writes to GitHub.
+- **The sandbox exists** (#53): Hosting site, database (10 connections), Realtime Database with its
+  rules, bucket and service accounts.
+- **Nothing is deployed there yet, and no data is copied.** The old site,
+  https://fairground-kyle.github.io/ks-mappainter/, still serves its last build from the
+  `mcmappainter` Firebase project and `images/` on `main`. https://labs.fairground.consulting/mappainter/
+  still redirects to it.
+- **Not tried against real Firebase:** sign-in (popup and redirect), a live session between two
+  browsers, the refresh ping, and ending the session of a removed editor.
+- **No automated review gates, and no workflows at all.** Run the checks in `AGENTS.md` yourself.
 
-## What comes next
+## What comes next: finishing #57
 
-- **#53** — provision the `fairground-labs` sandbox. No longer waits on #52.
-- **#56 part 2** — live presence in the app. Implement `LivePresence` from `src/storage/types.ts`;
-  the API adapter's is empty. Pass `baseUrl: `${config.baseUrl}/api`` to `createLiveApi`. Listen to
-  `workspaceRev/{id}` and call the adapter's `store.refresh(id)` whenever it moves (it is not the
-  revision number; null means deleted).
-  Until then an open tab sees a collaborator's change only after its own save is refused. The
-  Firebase adapter also leaves the old presence listener running after "Make a copy…"; replacing it
-  fixes that. It needs `@fairground-co/live` in the root package, so it waits for #57. Set
-  `LIVE_DATABASE_URL` on the API when the instance exists (#53).
-- **#57** — migrate the data and images, cut over, retire the old project. Old `ws_…` ids need new
-  UUIDs, and a migrated workspace with no `owner_uid` can be deleted only by an admin.
-- **#48** — the README still describes a token flow the app does not have.
+1. Create the schema and seed the editor list. The first admins and the backup are in
+   `server/README.md`; who they are is on #53.
+2. Export the old database. It needs an account with access to the `mcmappainter` project; on #53 one
+   was refused.
+3. Copy the data: `server/README.md`, "Copying the old data". Use `--dry-run` first: the script has
+   not met the real export.
+4. Deploy the API (`server/deploy/cloud-run-api.yaml`), then the page
+   (`firebase deploy --only hosting:fg-labs-mappainter --project fairground-labs`).
+5. Kyle smoke-tests the new site. Point the Labs redirect at it.
+6. Only after Kyle approves: take down GitHub Pages and the `mcmappainter` project, and remove
+   `images/` and `firebase/database.rules.json`. Whether to also purge the images from git history is
+   still open.
 
-`src/workspace/cloud.ts` is the one place that picks a backend. Shared settings
+Known limits of the live layer: someone signed in but not on the editor list gets no live updates
+(the API gives them no session), and the workspace menu cannot show who is in other workspaces.
+
+`src/workspace/cloud.ts` is the one place that connects a backend. Shared settings
 (`src/state/project-settings.ts`) are saved with the workspace; per-user settings
 (`src/state/ui-settings.ts`) must never be.
 
-**Do not start #11** (release-please) before #34. The app's own image commits are in the
-history release-please would read.
+After that, Phase 2 is the React rewrite (#4–#6). #11 (release-please) no longer waits for the app's
+own image commits to stop, but they are still in the history it would read.
 
 ## Still blocked
 
@@ -78,8 +64,8 @@ history release-please would read.
 private would not be enough on its own, because it stays in a different account from `ops`.
 Vendoring the actions is not an option (OPS-28).
 
-The repo must stay public until images leave git: `rawUrl` (`src/workspace/images.ts`) loads
-the image library unauthenticated from `raw.githubusercontent.com`.
+The repo must stay public while the old site is up: that site loads its images unauthenticated from
+`raw.githubusercontent.com`.
 
 ## Org conventions this repo is current on
 

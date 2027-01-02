@@ -4,9 +4,32 @@ Conventional commits from 2026-08-22 onward. Automated versioning (release-pleas
 which depends on that history being parseable — so entries before it are hand-written.
 
 Note that the version string the deployed app shows today (`v1.0.<N>` in the header badge)
-is a **build number**, not a release: `deploy.yml` computes it from `git rev-list --count
-HEAD` at deploy time. It moves on docs commits and cannot express a breaking change.
+is a **build number**, not a release: `npm run build` computes it from `git rev-list --count
+HEAD`. It moves on docs commits and cannot express a breaking change.
 Replacing it is #11.
+
+## 2027-01-02 — The app moves to `mappainter-api`, with live presence (#56, #57)
+
+The code for the move. The new site, https://fg-labs-mappainter.web.app/, is deployed and the old data
+copied separately. Until then the old site stays up as it is.
+
+- **The app uses `mappainter-api` by default**, in the `fairground-labs` project. Editing needs a place
+  on the editor list; anyone can look around as a guest.
+- **A change someone else saves now appears at once**, without losing your zoom, position or selected
+  column. If someone deletes the workspace, the app says so and keeps what is on screen.
+- **Cursors and the online list use `@fairground-co/live/presence`.** Two tabs of one account count as
+  two. People who sign in with Google are shown with their picture.
+- **Losing edit access shows at once**: the app turns view-only and says why.
+- **The app no longer writes to GitHub** (#34). Images go to a storage bucket. Sign-in asks GitHub for
+  no repository access, so it may ask you to approve the app again, and the old token is deleted from the
+  browser.
+- **Names and pictures from other people are escaped** before they are put into the page.
+- **The workspace menu no longer shows who is in the other workspaces.** The database lets people read
+  only the workspace they have open.
+- **Removed the GitHub Pages deploy workflow** and the old Firebase adapter. `npm run build` now stamps
+  the build number, and fails if Yjs or Firestore reaches the bundle.
+- **Added a script that copies the old workspaces and images**, and can be run again safely.
+- **Rewrote the README** for the new sign-in, hosting and development setup (#48).
 
 ## 2026-12-31 — Editors by GitHub user id (#63)
 
